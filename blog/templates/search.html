@@ -25,7 +25,7 @@
 {% if query %}
 <section class="search-head" aria-label="检索结果概况">
   <h2 class="search-title">「{{ query }}」</h2>
-  {% if not error %}<p class="search-meta">{{ results|length }} 条相关内容{% if answer %} · 已生成带依据的综合回答{% endif %}</p>{% endif %}
+  {% if not error %}<p class="search-meta">{{ results|length }} 条相关内容{% if answer %} · 已生成带依据的综合回答{% elif answer_fallback %} · AI 综合暂不可用，已显示普通搜索结果{% endif %}</p>{% endif %}
 </section>
 {% endif %}
 
@@ -33,15 +33,18 @@
 <section class="search-answer" aria-labelledby="answerTitle">
   <div class="sa-head" id="answerTitle">基于这些材料的回答 <span class="sa-sub">事实与判断均以编号回指来源</span></div>
   <div class="sa-body">{{ answer | e | markdown | safe }}</div>
-  {% if answer_sources %}
+  {% if answer_citation_ids %}
   <ol class="answer-sources" aria-label="回答依据">
-    {% for source in answer_sources %}
+    {% for citation_id in answer_citation_ids %}
+    {% set source = answer_citations.get(citation_id) %}
+    {% if source %}
     <li>
       <a href="{{ source.url }}"{% if source.is_external %} target="_blank" rel="noopener noreferrer"{% endif %}>
-        <strong>[{{ source.ref }}]</strong> {{ source.title }}
+        <strong>[{{ citation_id }}]</strong> {{ source.title }}
       </a>
-      <span>{{ source.publisher }}{% if source.published_at %} · {{ source.published_at }}{% endif %}</span>
+      <span>{{ source.source }}{% if source.published_at %} · {{ source.published_at }}{% endif %}</span>
     </li>
+    {% endif %}
     {% endfor %}
   </ol>
   {% endif %}

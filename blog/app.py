@@ -555,7 +555,8 @@ def search():
     query = (request.args.get("q") or "").strip()
     if not query:
         return render_template("search.html", query="", results=[], answer="",
-                               answer_sources=[], error="")
+                               answer_citation_ids=[], answer_citations={},
+                               answer_fallback=False, error="")
 
     records = load_archive_records()
     import embeddings
@@ -564,11 +565,13 @@ def search():
         hits = embeddings.search(query, records)
     except embeddings.EmbeddingError as e:
         return render_template("search.html", query=query, results=[], answer="",
-                               answer_sources=[], error=str(e))
+                               answer_citation_ids=[], answer_citations={},
+                               answer_fallback=False, error=str(e))
     except Exception as e:
         print(f"[ERROR] 语义搜索失败: {e}")
         return render_template("search.html", query=query, results=[], answer="",
-                               answer_sources=[], error="语义搜索出错，请稍后重试。")
+                               answer_citation_ids=[], answer_citations={},
+                               answer_fallback=False, error="语义搜索出错，请稍后重试。")
 
     # 把相似度分附到 record 上，方便模板展示
     results = []
@@ -579,19 +582,32 @@ def search():
 
     # 问句型查询 → 综合「库 + 本周 AI HOT」生成一段 AI 回答（智能判断；失败不影响列表）
     answer = ""
-    answer_sources = []
+    answer_citation_ids = []
+    answer_citations = {}
+    answer_fallback = False
     if _is_question(query):
         try:
             bundle = today_signal.answer_query_bundle(query, results)
             answer = str(bundle.get("answer") or "")
-            answer_sources = list(bundle.get("sources") or []) if answer else []
+            answer_citation_ids = list(bundle.get("citation_ids") or []) if answer else []
+            answer_citations = dict(bundle.get("citations") or {}) if answer else {}
+            answer = answer if all(
+                citation_id in answer_citations
+                for citation_id in answer_citation_ids
+            ) and answer_citation_ids else ""
         except Exception as e:
             print(f"[WARN] AI 回答生成失败: {e}")
         if answer:
             results = results[:4]  # 有回答时，卡片只留少量「依据」，不刷屏
+        else:
+            answer_citation_ids = []
+            answer_citations = {}
+            answer_fallback = True
 
     return render_template("search.html", query=query, results=results, answer=answer,
-                           answer_sources=answer_sources, error="")
+                           answer_citation_ids=answer_citation_ids,
+                           answer_citations=answer_citations,
+                           answer_fallback=answer_fallback, error="")
 
 
 @app.route("/article/<record_id>")
