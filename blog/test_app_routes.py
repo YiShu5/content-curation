@@ -101,6 +101,81 @@ def test_detail_related_prefers_cover_url():
     print("✓ detail related prefers cover_url")
 
 
+def test_detail_rejects_stored_html_and_non_http_source_links():
+    article = {
+        **{
+            "id": "hostile",
+            "title": "异常内容",
+            "cover_url": "",
+            "topic": "AI 前沿",
+            "creator": "测试作者",
+            "pub_date": "2026-07-31",
+            "duration": 1,
+            "platform": "Web",
+            "score_total": None,
+            "guest_info": [],
+            "guests": "",
+            "key_quotes": [],
+            "summary": "",
+            "why_watch": "",
+            "key_insights": "",
+        },
+        "link": "javascript:alert(document.domain)",
+        "summary_md": '<img src=x onerror="window.__detailProbe=1"> **安全正文**',
+    }
+    with patch.object(app_module, "load_archive_records", return_value=[article]), patch(
+        "embeddings.related", return_value=[]
+    ):
+        response = app.test_client().get("/article/hostile")
+        html = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert "<img src=x" not in html
+    assert 'href="javascript:' not in html
+    assert "<strong>安全正文</strong>" in html
+
+
+def test_safe_markdown_drops_unsafe_link_without_orphan_html():
+    rendered = str(app_module._render_markdown(
+        "[危险](javascript:alert(document.domain)) [安全](https://example.com/read)"
+    ))
+
+    assert "javascript:" not in rendered
+    assert '<a href="https://example.com/read">安全</a>' in rendered
+    assert rendered.count("<a ") == rendered.count("</a>")
+
+
+def test_detail_ignores_malformed_source_url_instead_of_returning_500():
+    article = {
+        "id": "malformed-link",
+        "title": "链接异常的内容",
+        "cover_url": "",
+        "topic": "AI 前沿",
+        "creator": "测试作者",
+        "pub_date": "2026-07-31",
+        "duration": 1,
+        "link": "http://[",
+        "platform": "Web",
+        "score_total": None,
+        "guest_info": [],
+        "guests": "",
+        "key_quotes": [],
+        "summary_md": "**正文仍然可读**",
+        "summary": "",
+        "why_watch": "",
+        "key_insights": "",
+    }
+    with patch.object(app_module, "load_archive_records", return_value=[article]), patch(
+        "embeddings.related", return_value=[]
+    ):
+        response = app.test_client().get("/article/malformed-link")
+        html = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert "http://[" not in html
+    assert "<strong>正文仍然可读</strong>" in html
+
+
 def test_custom_404_keeps_product_navigation_and_next_steps():
     client = app.test_client()
     response = client.get("/this-page-does-not-exist")
@@ -274,6 +349,9 @@ if __name__ == "__main__":
     test_homepage_is_brief_only_and_links_library()
     test_library_page_renders_grid()
     test_detail_related_prefers_cover_url()
+    test_detail_rejects_stored_html_and_non_http_source_links()
+    test_safe_markdown_drops_unsafe_link_without_orphan_html()
+    test_detail_ignores_malformed_source_url_instead_of_returning_500()
     test_custom_404_keeps_product_navigation_and_next_steps()
     test_every_blank_target_has_noopener_and_noreferrer()
     test_every_template_image_has_nonempty_alt_text()

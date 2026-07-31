@@ -7,24 +7,142 @@ import json
 import html
 import os
 import time
+from html.parser import HTMLParser
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from flask import Flask, render_template, abort, request, send_file, redirect, url_for
+from markupsafe import Markup
 
 import re as _re
 from urllib.parse import quote as _urlquote
 
 try:
     import markdown as _md_lib
-    def _render_markdown(text):
-        # Fix AI-generated double heading markers e.g. "### ### 子标题"
-        text = _re.sub(r'^(#{1,6}) +#{1,6} +', r'\1 ', text or '', flags=_re.MULTILINE)
-        return _md_lib.markdown(text, extensions=['extra'])
 except ImportError:
-    def _render_markdown(text):
-        return html.escape(text or '').replace('\n', '<br>')
+    _md_lib = None
+
+
+_SAFE_MARKDOWN_TAGS = {
+    "a", "abbr", "blockquote", "br", "code", "dd", "del", "dl", "dt",
+    "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "img", "li",
+    "ol", "p", "pre", "strong", "table", "tbody", "td", "th", "thead",
+    "tr", "ul",
+}
+_VOID_MARKDOWN_TAGS = {"br", "hr", "img"}
+
+
+def _safe_url(value, *, external_only=False):
+    """Return a browser-safe URL or an empty string.
+
+    Public source links are external-only. Sanitized Markdown may also point to
+    an in-site absolute path or fragment, but never to a protocol-relative URL.
+    """
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value or "\\" in value or any(ord(char) < 32 for char in value):
+        return ""
+    try:
+        parsed = urlsplit(value)
+    except (TypeError, ValueError, UnicodeError):
+        return ""
+    if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
+        return value
+    if external_only or parsed.scheme or parsed.netloc:
+        return ""
+    if value.startswith("#") or (value.startswith("/") and not value.startswith("//")):
+        return value
+    return ""
+
+
+class _SafeMarkdownHtml(HTMLParser):
+    """Whitelist the small HTML subset emitted by Python-Markdown."""
+
+    def __init__(self, *, allow_links, allow_images):
+        super().__init__(convert_charrefs=False)
+        self.allow_links = allow_links
+        self.allow_images = allow_images
+        self.parts = []
+        self.open_tags = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag not in _SAFE_MARKDOWN_TAGS:
+            return
+        if tag == "a":
+            values = dict(attrs)
+            href = _safe_url(values.get("href")) if self.allow_links else ""
+            emitted = bool(href)
+            if emitted:
+                rendered = f' href="{html.escape(href, quote=True)}"'
+                if values.get("title"):
+                    rendered += f' title="{html.escape(values["title"], quote=True)}"'
+                self.parts.append(f"<a{rendered}>")
+            self.open_tags.append((tag, emitted))
+            return
+        if tag == "img":
+            if not self.allow_images:
+                return
+            values = dict(attrs)
+            src = _safe_url(values.get("src"))
+            if not src:
+                return
+            alt = html.escape(values.get("alt") or "内容插图", quote=True)
+            self.parts.append(
+                f'<img src="{html.escape(src, quote=True)}" alt="{alt}">'
+            )
+            return
+        self.parts.append(f"<{tag}>")
+        if tag not in _VOID_MARKDOWN_TAGS:
+            self.open_tags.append((tag, True))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag not in _SAFE_MARKDOWN_TAGS or tag in _VOID_MARKDOWN_TAGS:
+            return
+        if not self.open_tags:
+            return
+        opened_tag, emitted = self.open_tags.pop()
+        if opened_tag == tag and emitted:
+            self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        self.parts.append(html.escape(data, quote=False))
+
+    def handle_entityref(self, name):
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name):
+        self.parts.append(f"&#{name};")
+
+
+def _render_markdown(text, *, allow_links=True, allow_images=True):
+    # Escape raw HTML before Markdown parsing; then sanitize Markdown-generated
+    # links and media so javascript:/data: can never become active attributes.
+    source = text if isinstance(text, str) else ""
+    source = _re.sub(r'^(#{1,6}) +#{1,6} +', r'\1 ', source, flags=_re.MULTILINE)
+    escaped = html.escape(source, quote=False)
+    rendered = (
+        _md_lib.markdown(escaped, extensions=["extra"])
+        if _md_lib is not None
+        else escaped.replace("\n", "<br>")
+    )
+    parser = _SafeMarkdownHtml(allow_links=allow_links, allow_images=allow_images)
+    parser.feed(rendered)
+    parser.close()
+    return Markup("".join(parser.parts))
+
+
+def _render_answer_markdown(text):
+    # Model prose may use lists/emphasis only. Citation links are rendered from
+    # the server-owned catalog below the answer, never from model Markdown.
+    return _render_markdown(text, allow_links=False, allow_images=False)
 
 def _strip_markdown(text):
     """剥除 Markdown 符号，返回纯文本（用于摘要预览）"""
@@ -101,6 +219,7 @@ app.config.from_object(Config)
 if app.config["BLOG_ADMIN_PASSWORD"] and app.config["SECRET_KEY"] == "content-curation-blog-2026":
     raise RuntimeError("set a private SECRET_KEY before enabling admin login")
 app.jinja_env.filters['markdown'] = _render_markdown
+app.jinja_env.filters['answer_markdown'] = _render_answer_markdown
 app.jinja_env.filters['strip_md'] = _strip_markdown
 
 
@@ -588,15 +707,35 @@ def search():
     if _is_question(query):
         try:
             bundle = today_signal.answer_query_bundle(query, results)
-            answer = str(bundle.get("answer") or "")
-            answer_citation_ids = list(bundle.get("citation_ids") or []) if answer else []
-            answer_citations = dict(bundle.get("citations") or {}) if answer else {}
-            answer = answer if all(
-                citation_id in answer_citations
-                for citation_id in answer_citation_ids
-            ) and answer_citation_ids else ""
+            candidate_answer = str(bundle.get("answer") or "")
+            requested_ids = list(bundle.get("citation_ids") or []) if candidate_answer else []
+            supplied_citations = dict(bundle.get("citations") or {}) if candidate_answer else {}
+            for citation_id in requested_ids:
+                source = supplied_citations.get(citation_id)
+                if not isinstance(source, dict):
+                    continue
+                is_external = source.get("is_external") is True
+                url = _safe_url(source.get("url"), external_only=is_external)
+                if not url:
+                    continue
+                answer_citation_ids.append(citation_id)
+                answer_citations[citation_id] = {
+                    "title": source.get("title") if isinstance(source.get("title"), str) else "",
+                    "url": url,
+                    "source": source.get("source") if isinstance(source.get("source"), str) else "",
+                    "published_at": source.get("published_at") if isinstance(source.get("published_at"), str) else "",
+                    "is_external": is_external,
+                }
+            answer = (
+                candidate_answer
+                if answer_citation_ids and len(answer_citation_ids) == len(requested_ids)
+                else ""
+            )
         except Exception as e:
             print(f"[WARN] AI 回答生成失败: {e}")
+            answer = ""
+            answer_citation_ids = []
+            answer_citations = {}
         if answer:
             results = results[:4]  # 有回答时，卡片只留少量「依据」，不刷屏
         else:
@@ -616,6 +755,8 @@ def detail(record_id):
     article = next((r for r in records if r["id"] == record_id), None)
     if not article:
         abort(404)
+    article = dict(article)
+    article["link"] = _safe_url(article.get("link"), external_only=True)
 
     # 相关推荐（基于向量索引，零 API 成本；索引缺失/出错时静默跳过）
     related = []

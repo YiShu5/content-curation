@@ -32,7 +32,7 @@
 {% if answer %}
 <section class="search-answer" aria-labelledby="answerTitle">
   <div class="sa-head" id="answerTitle">基于这些材料的回答 <span class="sa-sub">事实与判断均以编号回指来源</span></div>
-  <div class="sa-body">{{ answer | e | markdown | safe }}</div>
+  <div class="sa-body">{{ answer | answer_markdown }}</div>
   {% if answer_citation_ids %}
   <ol class="answer-sources" aria-label="回答依据">
     {% for citation_id in answer_citation_ids %}

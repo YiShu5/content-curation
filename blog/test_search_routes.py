@@ -149,6 +149,98 @@ def test_model_generated_url_never_enters_the_page():
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
 
 
+def test_model_reference_style_javascript_link_never_enters_the_page():
+    hostile = "javascript:alert(document.domain)"
+    answer = "可信判断。[1]\n\n[点击这里][payload]\n\n[payload]: " + hostile
+    with patch.object(today_signal, "fetch_aihot", return_value=[]), patch.object(
+        today_signal, "_chat_json", return_value={"answer": answer}
+    ), patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.86)]
+    ):
+        html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
+
+    assert hostile not in html
+    assert 'href="javascript:' not in html
+
+
+def test_model_reference_style_data_image_never_enters_the_page():
+    hostile = "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+"
+    answer = "可信判断。[1]\n\n![伪造图片][payload]\n\n[payload]: " + hostile
+    with patch.object(today_signal, "fetch_aihot", return_value=[]), patch.object(
+        today_signal, "_chat_json", return_value={"answer": answer}
+    ), patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.86)]
+    ):
+        html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
+
+    assert hostile not in html
+    assert 'src="data:' not in html
+
+
+def test_invalid_server_citation_url_is_not_rendered_as_a_link():
+    bundle = {
+        "answer": "有依据的判断。[1]",
+        "citation_ids": ["1"],
+        "citations": {"1": {
+            "title": "异常来源", "url": "javascript:alert(document.domain)",
+            "source": "异常数据", "published_at": "2026-07-31", "is_external": True,
+        }},
+    }
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.91)]
+    ), patch.object(today_signal, "answer_query_bundle", return_value=bundle):
+        html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
+
+    assert "javascript:" not in html
+    assert "异常来源" not in html
+
+
+def test_malformed_server_citation_url_falls_back_to_plain_results():
+    bundle = {
+        "answer": "不应该单独显示的断言。[1]",
+        "citation_ids": ["1"],
+        "citations": {"1": {
+            "title": "格式异常来源", "url": "http://[",
+            "source": "异常数据", "published_at": "2026-07-31", "is_external": True,
+        }},
+    }
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.91)]
+    ), patch.object(today_signal, "answer_query_bundle", return_value=bundle):
+        response = _client().get("/search?q=Agent怎么落地？")
+        html = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert "基于这些材料的回答" not in html
+    assert "AI 综合暂不可用，已显示普通搜索结果" in html
+    assert "Agent 产品设计复盘" in html
+
+
+def test_mixed_valid_and_invalid_citations_do_not_leave_orphan_claims():
+    bundle = {
+        "answer": "有效依据。[1] 无效依据。[2]",
+        "citation_ids": ["1", "2"],
+        "citations": {
+            "1": {
+                "title": RECORD["title"], "url": "/article/deep-one",
+                "source": "深度精选", "published_at": "2026-07-20", "is_external": False,
+            },
+            "2": {
+                "title": "格式异常来源", "url": "http://[",
+                "source": "异常数据", "published_at": "2026-07-31", "is_external": True,
+            },
+        },
+    }
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.91)]
+    ), patch.object(today_signal, "answer_query_bundle", return_value=bundle):
+        html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
+
+    assert "基于这些材料的回答" not in html
+    assert "AI 综合暂不可用，已显示普通搜索结果" in html
+    assert "[2]" not in html
+
+
 def test_answer_markdown_escapes_raw_html():
     bundle = {
         "answer": "<script>bad()</script> **有依据的判断** [1]",
