@@ -139,6 +139,31 @@ def _source_view(source):
     return row
 
 
+def _deduplicated_source_views(sources):
+    result = []
+    positions = {}
+
+    def preference(source):
+        status_rank = {"readable": 2, "unchecked": 1, "unavailable": 0}
+        return (
+            status_rank.get(str(source.get("verification_status") or ""), -1),
+            1 if source.get("is_primary") is True else 0,
+        )
+
+    for source in sources or []:
+        view = _source_view(source)
+        identity = str(view.get("canonical_url") or view.get("source_id") or "").strip()
+        if not identity or identity not in positions:
+            if identity:
+                positions[identity] = len(result)
+            result.append(view)
+            continue
+        position = positions[identity]
+        if preference(view) > preference(result[position]):
+            result[position] = view
+    return result
+
+
 def _topic_verification(topic, sources):
     explicit = str(topic.get("verification_status") or "").strip()
     return _TOPIC_VERIFICATION_LABELS.get(explicit, "未核验")
@@ -148,7 +173,7 @@ def _topic_view(topic, issue_date, overrides=None):
     row = deepcopy(topic) if isinstance(topic, dict) else {}
     raw_topic_id = str(row.get("topic_id") or "").strip()
     resolved_topic_id = canonical_topic_id(issue_date, row, overrides)
-    sources = [_source_view(source) for source in row.get("sources") or []]
+    sources = _deduplicated_source_views(row.get("sources"))
     readable_publishers = {
         str(source.get("publisher_key") or "").strip()
         for source in sources

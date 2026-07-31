@@ -127,6 +127,21 @@ def test_issue_metrics_use_deduplicated_real_snapshot_values():
     }
 
 
+def test_topic_source_count_deduplicates_same_canonical_evidence_without_mutation():
+    original = _source("one", "Official")
+    duplicate = deepcopy(original)
+    duplicate["source_id"] = "duplicate-row-for-same-url"
+    issue = _issue(sources=[original, duplicate])
+    before = deepcopy(issue)
+
+    topic = judgment.prepare_issue(issue, [issue])["topics"][0]
+
+    assert topic["source_count"] == 1
+    assert len(topic["sources"]) == 1
+    assert topic["verified_source_count"] == 1
+    assert issue == before
+
+
 def test_issue_metrics_omit_source_and_update_values_when_fields_are_missing():
     issue = _issue()
     issue["topics"][0]["sources"] = []
