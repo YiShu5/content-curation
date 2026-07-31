@@ -12,9 +12,6 @@ from daily_issues import (
 
 
 DROP_QUERY_KEYS = {"fbclid", "gclid", "ref", "source"}
-_CANONICAL_TOPIC_ID_PATTERN = re.compile(r"^topic-[a-z0-9][a-z0-9-]{1,79}$")
-
-
 def _safe_int(value, default=0):
     try:
         return int(value or 0)
@@ -160,18 +157,6 @@ def _topic_id(sources):
     return "topic-" + digest
 
 
-def _trusted_canonical_topic_id(items):
-    candidates = {
-        _clean_text(item.get("canonical_topic_id"))
-        for item in (items or [])
-        if isinstance(item, dict)
-        and _CANONICAL_TOPIC_ID_PATTERN.fullmatch(
-            _clean_text(item.get("canonical_topic_id"))
-        )
-    }
-    return next(iter(candidates)) if len(candidates) == 1 else ""
-
-
 def build_clusters(items, raw_clusters):
     items = list(items or [])
     normalized = [normalize_source_item(item) for item in items]
@@ -201,9 +186,7 @@ def build_clusters(items, raw_clusters):
                 if normalized[idx]["canonical_url"] == primary_source["canonical_url"]
             )
             clusters.append({
-                "topic_id": _trusted_canonical_topic_id(
-                    [items[idx] for idx in members]
-                ) or _topic_id(sources),
+                "topic_id": _topic_id(sources),
                 "member_indices": members,
                 "sources": sources,
                 "primary_item": primary_item,
@@ -211,7 +194,7 @@ def build_clusters(items, raw_clusters):
     for idx, source in enumerate(normalized):
         if idx not in claimed and source:
             clusters.append({
-                "topic_id": _trusted_canonical_topic_id([items[idx]]) or _topic_id([source]),
+                "topic_id": _topic_id([source]),
                 "member_indices": [idx],
                 "sources": [source],
                 "primary_item": items[idx],
