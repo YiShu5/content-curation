@@ -270,6 +270,8 @@ def test_only_corrupt_first_issue_is_not_misreported_as_never_published():
         corrupt_current_issue(store, "2026-07-11")
         html = client.get("/").get_data(as_text=True)
     assert "最新一期暂时无法读取" in html
+    assert "最新一期读取失败" in html
+    assert "今日简报准备中" not in html
     assert "还没有发布第一期" not in html
     assert "/library" in html  # 简报读不出时深度库入口仍可达
 

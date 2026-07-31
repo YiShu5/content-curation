@@ -91,6 +91,10 @@ def test_question_answer_maps_every_reference_to_a_real_link():
     assert 'href="https://official.example/news"' in html
     assert 'target="_blank" rel="noopener noreferrer"' in html
     assert "2026-07-31" in html
+    assert "回答中的编号对应下方来源" in html
+    assert "事实与判断均以编号回指来源" not in html
+    assert "相关深度精选" in html
+    assert "回答引用的深度精选" not in html
 
 
 def test_answer_bundle_maps_valid_ids_from_server_retrieval_only():

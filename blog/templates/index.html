@@ -37,6 +37,8 @@
     {% if issue.judgment_metrics.associated_topic_count %}<span>关联了 {{ issue.judgment_metrics.associated_topic_count }} 个话题</span>{% endif %}
     {% if issue.judgment_metrics.updated_time %}<span>最后更新 {{ issue.judgment_metrics.updated_time }}</span>{% endif %}
   </p>
+  {% elif daily_error %}
+  <p class="product-metrics" role="status"><span>最新一期读取失败，请稍后再试</span></p>
   {% else %}
   <p class="product-metrics"><span>今日简报准备中</span></p>
   {% endif %}

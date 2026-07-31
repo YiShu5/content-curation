@@ -31,7 +31,7 @@
 
 {% if answer %}
 <section class="search-answer" aria-labelledby="answerTitle">
-  <div class="sa-head" id="answerTitle">基于这些材料的回答 <span class="sa-sub">事实与判断均以编号回指来源</span></div>
+  <div class="sa-head" id="answerTitle">基于这些材料的回答 <span class="sa-sub">回答中的编号对应下方来源</span></div>
   <div class="sa-body">{{ answer | answer_markdown }}</div>
   {% if answer_citation_ids %}
   <ol class="answer-sources" aria-label="回答依据">
@@ -58,7 +58,7 @@
 {% endif %}
 
 {% if results %}
-{% if answer %}<div class="search-results-label">回答引用的深度精选</div>{% endif %}
+{% if answer %}<div class="search-results-label">相关深度精选</div>{% endif %}
 <section class="card-grid" id="card-grid" aria-label="相关内容">
     {% for r in results %}{% include "_card.html" %}{% endfor %}
 </section>
