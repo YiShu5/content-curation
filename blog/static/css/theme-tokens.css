@@ -24,9 +24,9 @@
 body, body.daily-page { background: var(--p-paper); color: var(--p-ink); }
 
 /* 字重与实际加载档位对齐（600/700/900），消灭渲染不出的 750/850 */
-.daily-masthead h1 { font-weight: 900; }
+.daily-masthead h1, .daily-masthead h2 { font-weight: 900; }
 .daily-topic h2, .daily-attention h3, .card-title,
-.deep-library-heading h2, .daily-archive > header h1 { font-weight: 700; }
+.deep-library-heading h1, .daily-archive > header h1 { font-weight: 700; }
 .daily-edition { color: var(--p-blue); }
 
 /* ── 内容库卡片：SaaS 风 → 纸墨编辑部 ─────────────────────── */
@@ -145,3 +145,17 @@ textarea:focus-visible,
   outline: 3px solid rgba(46, 159, 230, 0.58) !important;
   outline-offset: 3px !important;
 }
+
+.skip-link {
+  position: fixed;
+  z-index: 10000;
+  top: 10px;
+  left: 10px;
+  transform: translateY(-160%);
+  padding: 9px 13px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--p-ink, #181a1d);
+  font-weight: 800;
+}
+.skip-link:focus { transform: translateY(0); }

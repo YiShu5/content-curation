@@ -65,6 +65,16 @@ def test_library_page_renders_grid():
     print("✓ library page renders grid")
 
 
+def test_public_shell_has_skip_link_main_target_and_labeled_library_search():
+    with patch.object(app_module, "load_archive_records", return_value=[]):
+        html = app.test_client().get("/library").get_data(as_text=True)
+
+    assert '<a class="skip-link" href="#main-content">跳到主要内容</a>' in html
+    assert '<main class="container" id="main-content"' in html
+    assert '<h1 id="deepLibraryTitle">深度内容库</h1>' in html
+    assert '<label class="sr-only" for="pocketInput">搜索深度内容</label>' in html
+
+
 def test_archive_loader_omits_malformed_visible_metadata_without_rewriting_file():
     import json
 
@@ -155,6 +165,7 @@ def test_detail_related_prefers_cover_url():
         html = render_template("detail.html", article=article, related=related)
     assert 'src="/cover-local/archive-dir"' in html
     assert 'target="_blank" rel="noopener noreferrer"' in html
+    assert html.count("<main") == 1
     print("✓ detail related prefers cover_url")
 
 

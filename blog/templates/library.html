@@ -12,7 +12,7 @@
         <section id="deep-library" aria-labelledby="deepLibraryTitle">
         <header class="deep-library-heading">
             <p>值得花时间的长内容，AI 深度解读</p>
-            <h2 id="deepLibraryTitle">深度内容库</h2>
+            <h1 id="deepLibraryTitle">深度内容库</h1>
         </header>
 
         <div class="filter-scrim" id="filterScrim" hidden></div>
@@ -94,6 +94,7 @@
         </svg>
     </button>
     <form class="pocket-panel" action="/search" method="get" role="search">
+        <label class="sr-only" for="pocketInput">搜索深度内容</label>
         <input type="search" name="q" id="pocketInput" placeholder="用一句话找内容" autocomplete="off">
         <kbd class="pocket-kbd">⌘K</kbd>
         <button type="submit" class="pocket-go" aria-label="搜索">找</button>

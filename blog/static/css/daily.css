@@ -19,7 +19,7 @@ body.daily-page .container { max-width: 1180px; }
 }
 .daily-masthead { position: relative; padding: 18px 28px 12px; border-bottom: 1px solid #ddd7cf; }
 .daily-edition { margin: 0; color: #377fac; font-size: 12px; font-weight: 850; letter-spacing: .13em; text-transform: uppercase; }
-.daily-masthead h1 { max-width: 740px; margin: 6px 0 6px; font: 900 30px/1.12 var(--font-serif); letter-spacing: -.05em; }
+.daily-masthead h1, .daily-masthead h2 { max-width: 740px; margin: 6px 0 6px; font: 900 30px/1.12 var(--font-serif); letter-spacing: -.05em; }
 .daily-masthead > p:not(.daily-edition) { display: inline; margin: 0; color: #62605c; font-size: 13px; line-height: 1.6; }
 .daily-masthead > span { display: inline-block; margin-left: 10px; padding: 4px 9px; border: 1px solid #d8d2ca; border-radius: 999px; color: #77736d; background: rgba(255,255,255,.42); font-size: 10px; font-weight: 700; vertical-align: 1px; }
 /* 今日主线：主编定调，一句话；占位与默认副标题一致，保住首屏高度 */
@@ -159,7 +159,7 @@ body.daily-page .container { max-width: 1180px; }
   .site-nav { gap: 12px; }
   .site-nav a { font-size: 11px; }
   .daily-masthead { padding: 24px 18px 18px; }
-  .daily-masthead h1 { font-size: 32px; }
+  .daily-masthead h1, .daily-masthead h2 { font-size: 32px; }
   .daily-topic-grid, .daily-topic-count-2 { grid-template-columns: 1fr; padding: 18px; }
   .daily-topic-rank-1, .daily-topic-rank-2, .daily-topic-rank-3 { grid-column: 1; grid-row: auto; min-height: 0; }
   .daily-editor-note { margin: 4px 18px 16px; }

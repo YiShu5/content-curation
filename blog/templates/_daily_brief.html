@@ -1,13 +1,13 @@
 <section class="daily-brief" id="today-changes" aria-labelledby="dailyTitle">
   {% if daily_error %}
   <div class="daily-empty daily-error" role="status">
-    <h1 id="dailyTitle">最新一期暂时无法读取</h1>
+    {% if is_home %}<h2 id="dailyTitle">最新一期暂时无法读取</h2>{% else %}<h1 id="dailyTitle">最新一期暂时无法读取</h1>{% endif %}
     <p>{{ daily_error }}</p>
   </div>
   {% elif issue %}
   <header class="daily-masthead">
     <p class="daily-edition">{% if is_home and not is_current_day %}最新一期 · {% endif %}{{ issue.issue_date|replace('-', '.') }} · 第 {{ '%03d'|format(issue.issue_number) }} 期</p>
-    <h1 id="dailyTitle">{% if is_current_day and is_home %}今天，{{ issue.topics|length }} 个值得占用注意力的变化{% else %}这一天，{{ issue.topics|length }} 个值得回看的变化{% endif %}</h1>
+    {% if is_home %}<h2 id="dailyTitle">{% if is_current_day %}今天，{{ issue.topics|length }} 个值得占用注意力的变化{% else %}这一天，{{ issue.topics|length }} 个值得回看的变化{% endif %}</h2>{% else %}<h1 id="dailyTitle">这一天，{{ issue.topics|length }} 个值得回看的变化</h1>{% endif %}
     {% if issue.main_line %}
     <p class="daily-mainline"><span>{% if is_current_day and is_home %}今日主线{% else %}当日主线{% endif %}</span>{{ issue.main_line }}</p>
     {% else %}
@@ -28,7 +28,7 @@
   {% endif %}
   {% else %}
   <div class="daily-empty">
-    <h1 id="dailyTitle">还没有发布第一期</h1>
+    {% if is_home %}<h2 id="dailyTitle">还没有发布第一期</h2>{% else %}<h1 id="dailyTitle">还没有发布第一期</h1>{% endif %}
     <p>第一期发布后，这里会出现当天最值得知道的讨论。</p>
   </div>
   {% endif %}

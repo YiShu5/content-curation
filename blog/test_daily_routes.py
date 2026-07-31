@@ -173,6 +173,19 @@ def test_home_explains_product_and_uses_real_issue_metrics():
     assert "往期简报" not in html and "深度内容库" not in html
 
 
+def test_home_and_dated_pages_have_one_h1_and_labeled_pocket_search():
+    with issue_client() as (client, store, _):
+        publish_fixture(store, "2026-07-11", "标题层级测试")
+        home = client.get("/").get_data(as_text=True)
+        dated = client.get("/daily/2026-07-11").get_data(as_text=True)
+
+    assert home.count("<h1") == 1
+    assert dated.count("<h1") == 1
+    assert '<h2 id="dailyTitle">今天，1 个值得占用注意力的变化</h2>' in home
+    assert '<h1 id="dailyTitle">这一天，1 个值得回看的变化</h1>' in dated
+    assert '<label class="sr-only" for="pocketInput">搜索深度内容</label>' in home
+
+
 def test_dated_issue_is_stable_and_uses_historical_wording():
     with issue_client() as (client, store, _):
         publish_fixture(store, "2026-07-10", "固定主题")

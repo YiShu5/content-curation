@@ -21,6 +21,7 @@
     {% block extra_head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
     <header class="site-header">
         <div class="header-inner">
             <div class="header-brand">
@@ -46,7 +47,7 @@
 
     {% block hero %}{% endblock %}
 
-    <main class="container">
+    <main class="container" id="main-content" tabindex="-1">
         {% block content %}{% endblock %}
     </main>
 
