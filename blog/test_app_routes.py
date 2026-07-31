@@ -413,19 +413,10 @@ def test_missing_attention_promote_does_not_write_positive_log():
 
 
 if __name__ == "__main__":
-    test_homepage_renders()
-    test_homepage_is_brief_only_and_links_library()
-    test_library_page_renders_grid()
-    test_archive_loader_omits_malformed_visible_metadata_without_rewriting_file()
-    test_detail_related_prefers_cover_url()
-    test_detail_rejects_stored_html_and_non_http_source_links()
-    test_safe_markdown_drops_unsafe_link_without_orphan_html()
-    test_detail_ignores_malformed_source_url_instead_of_returning_500()
-    test_custom_404_keeps_product_navigation_and_next_steps()
-    test_every_blank_target_has_noopener_and_noreferrer()
-    test_every_template_image_has_nonempty_alt_text()
-    test_global_keyboard_focus_ring_is_visible()
-    test_ingest_status_passes_through_record_id()
-    test_detail_quote_anchor()
-    test_missing_attention_promote_does_not_write_positive_log()
+    tests = [
+        value for name, value in sorted(globals().copy().items())
+        if name.startswith("test_") and callable(value)
+    ]
+    for test in tests:
+        test()
     print("\n全部通过 ✅")

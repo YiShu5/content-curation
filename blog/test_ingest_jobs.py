@@ -325,14 +325,10 @@ def test_archive_record_id_handles_missing_and_corrupt_metadata():
 
 
 if __name__ == "__main__":
-    test_content_key_youtube()
-    test_job_lifecycle_without_launch()
-    test_start_job_queues_when_matching_archive_is_incomplete()
-    test_worker_fails_when_fetch_succeeds_without_usable_archive()
-    test_worker_fails_when_fetch_leaves_matching_archive_incomplete()
-    test_worker_done_sets_record_id()
-    test_exists_branch_returns_record_id()
-    test_worker_exception_marks_failed()
-    test_record_id_fallback_to_job_id()
-    test_archive_record_id_handles_missing_and_corrupt_metadata()
+    tests = [
+        value for name, value in sorted(globals().copy().items())
+        if name.startswith("test_") and callable(value)
+    ]
+    for test in tests:
+        test()
     print("\n全部通过 ✅")
