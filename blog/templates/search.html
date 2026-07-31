@@ -25,13 +25,13 @@
 {% if query %}
 <section class="search-head" aria-label="检索结果概况">
   <h2 class="search-title">「{{ query }}」</h2>
-  {% if not error %}<p class="search-meta">{{ results|length }} 条相关内容{% if answer %} · 已生成带依据的综合回答{% elif answer_fallback %} · <span class="search-fallback" role="status">AI 综合暂不可用，已显示普通搜索结果</span>{% endif %}</p>{% endif %}
+  {% if not error %}<p class="search-meta">{{ results|length }} 条相关内容{% if answer %} · AI 已整理，请按编号核对来源{% elif answer_fallback %} · <span class="search-fallback" role="status">AI 综合暂不可用，已显示普通搜索结果</span>{% endif %}</p>{% endif %}
 </section>
 {% endif %}
 
 {% if answer %}
 <section class="search-answer" aria-labelledby="answerTitle">
-  <div class="sa-head" id="answerTitle">基于这些材料的回答 <span class="sa-sub">回答中的编号对应下方来源</span></div>
+  <div class="sa-head" id="answerTitle">AI 基于检索材料整理 <span class="sa-sub">回答中的编号对应下方来源，请自行核对具体判断</span></div>
   <div class="sa-body">{{ answer | answer_markdown }}</div>
   {% if answer_citation_ids %}
   <ol class="answer-sources" aria-label="回答依据">

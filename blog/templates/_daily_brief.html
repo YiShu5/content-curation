@@ -1,4 +1,7 @@
 <section class="daily-brief" id="today-changes" aria-labelledby="dailyTitle">
+  {% if fallback_notice %}
+  <div class="daily-fallback-notice" role="status">{{ fallback_notice }}</div>
+  {% endif %}
   {% if daily_error %}
   <div class="daily-empty daily-error" role="status">
     {% if is_home %}<h2 id="dailyTitle">最新一期暂时无法读取</h2>{% else %}<h1 id="dailyTitle">最新一期暂时无法读取</h1>{% endif %}

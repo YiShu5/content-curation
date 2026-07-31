@@ -9,6 +9,7 @@
 body.daily-page { background: #f7f3ed; color: #181a1d; }
 body.daily-page .container { max-width: 1180px; }
 .daily-brief { max-width: 1180px; margin: 0 auto 24px; scroll-margin-top: 70px; }
+.daily-fallback-notice { margin: 14px 28px 0; padding: 9px 12px; border: 1px solid #d9b98f; border-radius: 9px; background: #fff4df; color: #704b24; font-size: 12px; line-height: 1.55; }
 /* 独立期刊页可撑满一屏；首页在前面有产品说明，不再人为拉高卡片。 */
 @media (min-width: 761px) {
   .daily-page:not(.home-judgment-page) .daily-brief:has(.daily-topic-grid) {

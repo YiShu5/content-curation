@@ -33,8 +33,8 @@
   <p class="product-metrics" aria-label="本期真实数据">
     {% if not is_current_day %}<span>最新一期 {{ issue.issue_date|replace('-', '.') }}</span>{% endif %}
     <span>{% if is_current_day %}今日{% else %}本期{% endif %}最终保留 {{ issue.judgment_metrics.final_judgment_count }} 条判断</span>
-    {% if issue.judgment_metrics.original_source_count %}<span>引用了 {{ issue.judgment_metrics.original_source_count }} 个原始来源</span>{% endif %}
-    {% if issue.judgment_metrics.associated_topic_count %}<span>关联了 {{ issue.judgment_metrics.associated_topic_count }} 个话题</span>{% endif %}
+    {% if issue.judgment_metrics.original_source_count %}<span>引用了 {{ issue.judgment_metrics.original_source_count }} 条来源</span>{% endif %}
+    {% if issue.judgment_metrics.associated_topic_count %}<span>涉及 {{ issue.judgment_metrics.associated_topic_count }} 个话题</span>{% endif %}
     {% if issue.judgment_metrics.updated_time %}<span>最后更新 {{ issue.judgment_metrics.updated_time }}</span>{% endif %}
   </p>
   {% elif daily_error %}

@@ -53,7 +53,7 @@ def test_search_answer_failure_is_announced_as_plain_search_results():
         html = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert "基于这些材料的回答" not in html
+    assert "AI 基于检索材料整理" not in html
     assert "Agent 产品设计复盘" in html
     assert '<span class="search-fallback" role="status">' in html
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
@@ -82,7 +82,7 @@ def test_valid_answer_and_detail_keep_server_links_traceable_and_safe():
 
     answer_html = answer.get_data(as_text=True)
     detail_html = detail.get_data(as_text=True)
-    assert answer.status_code == 200 and "基于这些材料的回答" in answer_html
+    assert answer.status_code == 200 and "AI 基于检索材料整理" in answer_html
     assert 'href="https://official.example/update" target="_blank" rel="noopener noreferrer"' in answer_html
     assert detail.status_code == 200 and "Agent 产品设计复盘" in detail_html
     assert 'target="_blank" rel="noopener noreferrer"' in detail_html

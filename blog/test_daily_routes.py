@@ -160,8 +160,9 @@ def test_home_explains_product_and_uses_real_issue_metrics():
     assert 'href="#today-changes"' in html and "查看今日判断" in html
     assert 'href="/daily"' in html and "浏览往期变化" in html
     assert "今日最终保留 1 条判断" in html
-    assert "引用了 1 个原始来源" in html
-    assert "关联了 1 个话题" in html
+    assert "引用了 1 条来源" in html
+    assert "涉及 1 个话题" in html
+    assert "原始来源" not in html
     assert "最后更新 09:00" in html
     assert "每日判断" in html and "深度精选" in html and "问降噪" in html
     assert 'aria-current="page">每日判断' in html
@@ -243,8 +244,12 @@ def test_home_falls_back_to_archived_revision_when_current_json_is_corrupt():
         publish_and_revise_fixture(store, "2026-07-11", "修订前", "修订后")
         corrupt_current_issue(store, "2026-07-11")
         html = client.get("/").get_data(as_text=True)
+        dated_html = client.get("/daily/2026-07-11").get_data(as_text=True)
     assert "修订前" in html
     assert "修订后" not in html
+    for page in (html, dated_html):
+        assert 'class="daily-fallback-notice" role="status"' in page
+        assert "当前修订读取失败，正在展示最近可用的存档版本" in page
 
 
 def test_unrecoverable_dated_issue_is_friendly_503_not_404():

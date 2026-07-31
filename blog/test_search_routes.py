@@ -57,7 +57,7 @@ def test_plain_search_renders_results_without_pretending_to_answer():
     assert "1 条相关内容" in html
     assert "Agent 产品设计复盘" in html
     assert "88%" in html
-    assert "基于这些材料的回答" not in html
+    assert "AI 基于检索材料整理" not in html
 
 
 def test_empty_result_state_is_announced_without_pretending_to_answer():
@@ -67,7 +67,7 @@ def test_empty_result_state_is_announced_without_pretending_to_answer():
         html = _client().get("/search?q=不存在的主题").get_data(as_text=True)
     assert 'class="empty-state" role="status"' in html
     assert "暂时没有找到" in html
-    assert "基于这些材料的回答" not in html
+    assert "AI 基于检索材料整理" not in html
 
 
 def test_question_answer_maps_every_reference_to_a_real_link():
@@ -85,7 +85,7 @@ def test_question_answer_maps_every_reference_to_a_real_link():
         embeddings, "search", return_value=[(RECORD, 0.91)]
     ), patch.object(today_signal, "answer_query_bundle", return_value=bundle):
         html = _client().get("/search?q=这周Agent发生了什么？").get_data(as_text=True)
-    assert "基于这些材料的回答" in html
+    assert "AI 基于检索材料整理" in html
     assert "[1]" in html and "[2]" in html
     assert 'href="/article/deep-one"' in html
     assert 'href="https://official.example/news"' in html
@@ -93,6 +93,8 @@ def test_question_answer_maps_every_reference_to_a_real_link():
     assert "2026-07-31" in html
     assert "回答中的编号对应下方来源" in html
     assert "事实与判断均以编号回指来源" not in html
+    assert "AI 已整理，请按编号核对来源" in html
+    assert "已生成带依据的综合回答" not in html
     assert "相关深度精选" in html
     assert "回答引用的深度精选" not in html
 
@@ -134,7 +136,7 @@ def test_answer_without_valid_citations_explicitly_falls_back_to_plain_results()
         html = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert "基于这些材料的回答" not in html
+    assert "AI 基于检索材料整理" not in html
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
     assert "Agent 产品设计复盘" in html
 
@@ -149,7 +151,7 @@ def test_model_generated_url_never_enters_the_page():
         html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
 
     assert hostile not in html
-    assert "基于这些材料的回答" not in html
+    assert "AI 基于检索材料整理" not in html
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
 
 
@@ -215,7 +217,7 @@ def test_malformed_server_citation_url_falls_back_to_plain_results():
         html = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert "基于这些材料的回答" not in html
+    assert "AI 基于检索材料整理" not in html
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
     assert "Agent 产品设计复盘" in html
 
@@ -240,7 +242,7 @@ def test_mixed_valid_and_invalid_citations_do_not_leave_orphan_claims():
     ), patch.object(today_signal, "answer_query_bundle", return_value=bundle):
         html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
 
-    assert "基于这些材料的回答" not in html
+    assert "AI 基于检索材料整理" not in html
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
     assert "[2]" not in html
 
@@ -271,7 +273,7 @@ def test_answer_failure_falls_back_to_search_results():
         html = response.get_data(as_text=True)
     assert response.status_code == 200
     assert "Agent 产品设计复盘" in html
-    assert "基于这些材料的回答" not in html
+    assert "AI 基于检索材料整理" not in html
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
     assert "offline" not in html
 

@@ -404,7 +404,7 @@ def _stable_issue_url(issue_date):
     return url_for("daily_issue", issue_date=issue_date, _external=True)
 
 
-def _issue_view(issue, *, is_home, daily_error=""):
+def _issue_view(issue, *, is_home, daily_error="", fallback_notice=""):
     today = _local_now().date().isoformat()
     issue_date = issue.get("issue_date") if issue else ""
     canonical = _stable_issue_url(issue_date) if issue_date else ""
@@ -433,6 +433,7 @@ def _issue_view(issue, *, is_home, daily_error=""):
     return {
         "issue": issue_view,
         "daily_error": daily_error,
+        "fallback_notice": fallback_notice,
         "is_home": is_home,
         "is_current_day": issue_date == today,
         "canonical_url": canonical,
@@ -448,6 +449,18 @@ def _issue_view(issue, *, is_home, daily_error=""):
         "draft_message": draft_message,
         "editor_limits": DAILY_TEXT_LIMITS if admin else {},
     }
+
+
+def _get_issue_with_fallback_status(store, issue_date):
+    try:
+        current = store.get(issue_date, fallback_revision=False)
+    except DailyIssueCorrupt:
+        fallback = store.get(issue_date, fallback_revision=True)
+        return fallback, fallback is not None
+    if current is not None:
+        return current, False
+    fallback = store.get(issue_date, fallback_revision=True)
+    return fallback, fallback is not None
 
 
 def _trusted_editor_draft(issue_date, *, today, store):
@@ -626,11 +639,25 @@ def index():
     issue = store.latest()
     unrecoverable = store.unrecoverable_dates()
     daily_error = ""
+    fallback_notice = ""
+    if issue:
+        try:
+            issue, is_fallback = _get_issue_with_fallback_status(
+                store, issue["issue_date"]
+            )
+        except DailyIssueCorrupt:
+            issue = None
+            daily_error = "最新一期暂时无法读取，请稍后再试。"
+        else:
+            if is_fallback:
+                fallback_notice = "当前修订读取失败，正在展示最近可用的存档版本。"
     if unrecoverable and (not issue or max(unrecoverable) >= issue["issue_date"]):
         issue = None
+        fallback_notice = ""
         daily_error = "最新一期暂时无法读取，请稍后再试。"
     return render_template("index.html", library_count=len(load_archive_records()),
-                           **_issue_view(issue, is_home=True, daily_error=daily_error))
+                           **_issue_view(issue, is_home=True, daily_error=daily_error,
+                                         fallback_notice=fallback_notice))
 
 
 @app.route("/library")
@@ -667,13 +694,22 @@ def daily_issue(issue_date):
     except (ValueError, DailyIssueValidationError):
         abort(404)
     try:
-        issue = _issue_store().get(issue_date)
+        issue, is_fallback = _get_issue_with_fallback_status(
+            _issue_store(), issue_date
+        )
     except DailyIssueCorrupt:
         app.logger.exception("daily issue snapshot is corrupt")
         return render_template("daily_unavailable.html", issue_date=issue_date), 503
     if not issue:
         abort(404)
-    return render_template("daily.html", **_issue_view(issue, is_home=False))
+    fallback_notice = (
+        "当前修订读取失败，正在展示最近可用的存档版本。"
+        if is_fallback else ""
+    )
+    return render_template(
+        "daily.html",
+        **_issue_view(issue, is_home=False, fallback_notice=fallback_notice),
+    )
 
 
 @app.get("/topic/<topic_id>")
