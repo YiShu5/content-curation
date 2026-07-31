@@ -65,6 +65,63 @@ def test_library_page_renders_grid():
     print("✓ library page renders grid")
 
 
+def test_archive_loader_omits_malformed_visible_metadata_without_rewriting_file():
+    import json
+
+    original_app_file = app_module.__file__
+    original_cache = dict(app_module._archive_cache)
+    try:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive_dir = root / "archive" / "20260731-malformed"
+            archive_dir.mkdir(parents=True)
+            metadata_path = archive_dir / "metadata.json"
+            payload = {
+                "rewrite_complete": True,
+                "id": {"bad": "id"},
+                "chinese_title": {"text": "伪标题"},
+                "title": ["伪标题"],
+                "platform": {"code": "youtube"},
+                "uploader": {"name": "伪作者"},
+                "upload_date": {"date": "20260731"},
+                "duration": {"seconds": 60},
+                "guests": [{"name": "伪嘉宾"}, "真实嘉宾", 7],
+                "url": {"href": "https://example.com"},
+                "deep_summary": {"text": "伪摘要"},
+                "topic": ["AI 前沿"],
+                "score_total": {"value": 99},
+                "scores": [],
+                "key_quotes": {},
+                "core_ideas": "not-a-list",
+                "guest_info": {},
+            }
+            metadata_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            before = metadata_path.read_bytes()
+            app_module.__file__ = str(root / "blog" / "app.py")
+            app_module._archive_cache.update(records=[], expiry=0)
+
+            records = app_module.load_archive_records()
+
+            assert len(records) == 1
+            record = records[0]
+            assert record["id"] == archive_dir.name
+            assert record["title"] == ""
+            assert record["creator"] == ""
+            assert record["pub_date"] == ""
+            assert record["duration"] == 0
+            assert record["guests"] == "真实嘉宾"
+            assert record["summary"] == ""
+            assert record["topic"] == ""
+            assert record["score_total"] is None
+            assert record["scores"] == {}
+            assert record["key_quotes"] == []
+            assert metadata_path.read_bytes() == before
+    finally:
+        app_module.__file__ = original_app_file
+        app_module._archive_cache.clear()
+        app_module._archive_cache.update(original_cache)
+
+
 def test_detail_related_prefers_cover_url():
     from flask import render_template
     article = {
@@ -348,6 +405,7 @@ if __name__ == "__main__":
     test_homepage_renders()
     test_homepage_is_brief_only_and_links_library()
     test_library_page_renders_grid()
+    test_archive_loader_omits_malformed_visible_metadata_without_rewriting_file()
     test_detail_related_prefers_cover_url()
     test_detail_rejects_stored_html_and_non_http_source_links()
     test_safe_markdown_drops_unsafe_link_without_orphan_html()

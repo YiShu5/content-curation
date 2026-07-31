@@ -5,6 +5,7 @@
 import hashlib
 import json
 import html
+import math
 import os
 import time
 from html.parser import HTMLParser
@@ -298,6 +299,24 @@ _PLATFORM_LABELS = {"youtube": "YouTube", "bilibili": "Bilibili",
 _archive_cache = {"records": [], "expiry": 0}
 
 
+def _archive_text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _archive_date(value):
+    value = _archive_text(value)
+    try:
+        return datetime.strptime(value, "%Y%m%d").date().isoformat()
+    except ValueError:
+        return ""
+
+
+def _archive_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def load_archive_records():
     """直接从本地 archive/*/metadata.json 读取记录，作为博客真相源。
     metadata 已含全部展示字段（标题/评分/金句/嘉宾等），无需再 enrich。"""
@@ -319,33 +338,43 @@ def load_archive_records():
                 continue
             if not m.get("rewrite_complete"):
                 continue
-            up = str(m.get("upload_date") or "")
-            pub = f"{up[:4]}-{up[4:6]}-{up[6:8]}" if len(up) == 8 else ""
-            dur = m.get("duration") or 0
+            pub = _archive_date(m.get("upload_date"))
+            dur = _archive_number(m.get("duration")) or 0
             cover = next((c.name for c in sorted(d.glob("cover.*"))), "")
-            guests = m.get("guests") or []
+            raw_guests = m.get("guests")
+            if isinstance(raw_guests, list):
+                guests = "、".join(
+                    value.strip() for value in raw_guests
+                    if isinstance(value, str) and value.strip()
+                )
+            else:
+                guests = _archive_text(raw_guests)
+            platform = _archive_text(m.get("platform"))
+            original_title = _archive_text(m.get("title"))
+            chinese_title = _archive_text(m.get("chinese_title"))
+            summary = _archive_text(m.get("deep_summary"))
             records.append({
-                "id": m.get("id") or d.name,
-                "title": m.get("chinese_title") or m.get("title", ""),
-                "original_title": m.get("title", ""),
-                "platform": _PLATFORM_LABELS.get(m.get("platform", ""), m.get("platform", "")),
-                "creator": m.get("uploader", ""),
+                "id": _archive_text(m.get("id")) or d.name,
+                "title": chinese_title or original_title,
+                "original_title": original_title,
+                "platform": _PLATFORM_LABELS.get(platform, platform),
+                "creator": _archive_text(m.get("uploader")),
                 "pub_date": pub,
-                "link": m.get("url", ""),
+                "link": _archive_text(m.get("url")),
                 "duration": round(dur / 60) if dur else 0,
-                "guests": "、".join(guests) if isinstance(guests, list) else (guests or ""),
-                "summary": m.get("deep_summary", ""),
+                "guests": guests,
+                "summary": summary,
                 "cover_url": f"/cover-local/{_urlquote(d.name)}" if cover else "",
-                "topic": m.get("topic", ""),
-                "score_total": m.get("score_total"),
-                "score_verdict": m.get("score_verdict", ""),
-                "scores": m.get("scores", {}),
-                "key_quotes": m.get("key_quotes", []),
-                "core_ideas": m.get("core_ideas", []),
-                "key_insights": m.get("key_insights", ""),
-                "summary_md": m.get("deep_summary", ""),
-                "why_watch": m.get("why_watch", ""),
-                "guest_info": m.get("guest_info", []),
+                "topic": _archive_text(m.get("topic")),
+                "score_total": _archive_number(m.get("score_total")),
+                "score_verdict": _archive_text(m.get("score_verdict")),
+                "scores": m.get("scores") if isinstance(m.get("scores"), dict) else {},
+                "key_quotes": m.get("key_quotes") if isinstance(m.get("key_quotes"), list) else [],
+                "core_ideas": m.get("core_ideas") if isinstance(m.get("core_ideas"), list) else [],
+                "key_insights": _archive_text(m.get("key_insights")),
+                "summary_md": summary,
+                "why_watch": _archive_text(m.get("why_watch")),
+                "guest_info": m.get("guest_info") if isinstance(m.get("guest_info"), list) else [],
             })
     _archive_cache["records"] = records
     _archive_cache["expiry"] = now + 30  # 30s 轻缓存，新抓内容很快可见
