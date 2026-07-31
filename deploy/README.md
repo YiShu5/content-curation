@@ -18,9 +18,10 @@ Run on the server:
 
 ```bash
 sudo apt-get update
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nginx python3-venv python3-pip rsync certbot python3-certbot-nginx
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nginx python3-venv python3-pip rsync util-linux certbot python3-certbot-nginx
 sudo install -d -o ubuntu -g ubuntu -m 0755 /srv/noisefilter
 install -d -m 0755 /srv/noisefilter/archive /srv/noisefilter/blog/data
+sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lock/noisefilter-write.lock
 ```
 
 Run from the repository on the deployment computer:
@@ -29,6 +30,7 @@ Run from the repository on the deployment computer:
 rsync -az --delete \
   --exclude '.git' --exclude '.venv/' --exclude 'blog/.venv/' \
   --exclude 'archive/' --exclude 'blog/data/' --exclude 'config/.env' \
+  --exclude 'logs/' --exclude 'backups/' \
   -e 'ssh -i ~/.ssh/codex_yishucc_ed25519 -o IdentitiesOnly=yes' \
   ./ ubuntu@81.70.235.230:/srv/noisefilter/
 ```
@@ -65,7 +67,8 @@ import secrets
 from pathlib import Path
 
 path = Path("/etc/noisefilter.env")
-path.write_text(
+temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+content = (
     f"SECRET_KEY={secrets.token_hex(32)}\n"
     f"BLOG_ADMIN_PASSWORD={secrets.token_urlsafe(18)}\n"
     "BLOG_TIMEZONE=Asia/Shanghai\n"
@@ -73,26 +76,38 @@ path.write_text(
     "DAILY_ISSUES_DIR=/srv/noisefilter/blog/data/daily_issues\n"
     "SIGNAL_CACHE_PATH=/srv/noisefilter/blog/data/today_signal.json\n"
     "DAILY_EDITOR_LOG=/srv/noisefilter/blog/data/daily_editor_events.jsonl\n"
-    "SESSION_COOKIE_SECURE=true\n",
-    encoding="utf-8",
+    "SESSION_COOKIE_SECURE=true\n"
 )
-os.chown(path, 0, 0)
-path.chmod(0o600)
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+descriptor = os.open(temporary, flags, 0o600)
+try:
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        descriptor = -1
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chown(temporary, 0, 0)
+    os.replace(temporary, path)
+except BaseException:
+    if descriptor >= 0:
+        os.close(descriptor)
+    temporary.unlink(missing_ok=True)
+    raise
 PY
 ```
 
 Install and start the service and proxy:
 
 ```bash
+sudo install -d -o www-data -g www-data -m 0755 /var/www/certbot
 sudo install -m 0644 /srv/noisefilter/deploy/noisefilter.service /etc/systemd/system/noisefilter.service
-sudo install -m 0644 /srv/noisefilter/deploy/noisefilter.nginx.conf /etc/nginx/sites-available/noisefilter
+sudo install -m 0644 /srv/noisefilter/deploy/noisefilter.bootstrap.nginx.conf /etc/nginx/sites-available/noisefilter
 sudo ln -sfn /etc/nginx/sites-available/noisefilter /etc/nginx/sites-enabled/noisefilter
 if [ -L /etc/nginx/sites-enabled/default ]; then sudo unlink /etc/nginx/sites-enabled/default; fi
 sudo systemctl daemon-reload
-sudo systemctl enable --now noisefilter
 sudo nginx -t
+sudo systemctl enable --now noisefilter
 sudo systemctl enable --now nginx
-sudo systemctl reload nginx
 ```
 
 Before changing DNS, validate the prepared server from the deployment computer.
@@ -112,43 +127,95 @@ After direct-IP checks pass, point the apex `@` A record to `81.70.235.230`.
 Point `www` to the same address or make it a CNAME to `yishucc.top`. Then run:
 
 ```bash
-sudo certbot --nginx -d yishucc.top -d www.yishucc.top --redirect --agree-tos --register-unsafely-without-email --non-interactive
+sudo certbot certonly --webroot -w /var/www/certbot \
+  -d yishucc.top -d www.yishucc.top \
+  --agree-tos --register-unsafely-without-email --non-interactive
+sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+sudo install -m 0755 /srv/noisefilter/deploy/noisefilter-certbot-deploy-hook.sh \
+  /etc/letsencrypt/renewal-hooks/deploy/noisefilter-reload-nginx
+sudo install -m 0755 /srv/noisefilter/deploy/apply-runtime-config.sh \
+  /usr/local/sbin/noisefilter-apply-runtime-config
+sudo /usr/local/sbin/noisefilter-apply-runtime-config /srv/noisefilter
 sudo certbot renew --dry-run
 ```
 
 ## Routine code update
 
-Create a paired pre-release backup on the server **before** running `rsync`.
+Do not publish, revise an issue, or run a manual `run.sh` command during this
+window. First put the server in maintenance, stop both normal writer sources,
+wait for any already-running `run.sh`, and create a paired pre-release backup.
 Keep the printed `PREVIOUS_RELEASE` value with the release record:
 
 ```bash
 set -eu
+sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lock/noisefilter-write.lock
+sudo install -m 0644 /dev/null /var/lock/noisefilter-maintenance
+sudo systemctl stop noisefilter
+sudo systemctl stop cron
+exec 9>>/var/lock/noisefilter-write.lock
+flock -x 9
+if pgrep -u ubuntu -f '[r]un\.sh (daily-brief|hot-watch|materials|signals|publish-daily)' >/dev/null; then
+  printf 'A writer is still running; wait for it to finish, then retry.\n' >&2
+  exit 1
+fi
 PREVIOUS_RELEASE="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_DIR="/var/backups/noisefilter/$PREVIOUS_RELEASE"
 sudo install -d -m 0700 "$BACKUP_DIR"
+sudo install -m 0644 /etc/systemd/system/noisefilter.service "$BACKUP_DIR/noisefilter.service"
+sudo install -m 0644 /etc/nginx/sites-available/noisefilter "$BACKUP_DIR/noisefilter.nginx.conf"
 sudo tar -C /srv/noisefilter \
   --exclude='./.git' --exclude='./.venv' --exclude='./blog/.venv' \
   --exclude='./archive' --exclude='./blog/data' --exclude='./config/.env' \
+  --exclude='./logs' --exclude='./backups' \
   -czf "$BACKUP_DIR/code.tar.gz" .
 sudo tar -C /srv/noisefilter/blog/data \
   -czf "$BACKUP_DIR/daily_issues.tar.gz" daily_issues
 printf 'PREVIOUS_RELEASE=%s\n' "$PREVIOUS_RELEASE"
 sudo test -s "$BACKUP_DIR/code.tar.gz"
 sudo test -s "$BACKUP_DIR/daily_issues.tar.gz"
+sudo tar -tzf "$BACKUP_DIR/code.tar.gz" >/dev/null
+sudo tar -tzf "$BACKUP_DIR/daily_issues.tar.gz" >/dev/null
 ```
 
-Run the same code `rsync` command from the deployment computer. Its exclusions
-preserve `archive/`, all of `blog/data/`, and `config/.env`; the committed
-`config/topic-overrides.json` is synchronized normally. Then on the server:
+With Web and cron still stopped and the maintenance flag still present, run the
+code sync from the deployment computer. These exclusions preserve all runtime
+state while the committed `config/topic-overrides.json` is synchronized:
+
+```bash
+rsync -az --delete \
+  --exclude '.git' --exclude '.venv/' --exclude 'blog/.venv/' \
+  --exclude 'archive/' --exclude 'blog/data/' --exclude 'config/.env' \
+  --exclude 'logs/' --exclude 'backups/' \
+  -e 'ssh -i ~/.ssh/codex_yishucc_ed25519 -o IdentitiesOnly=yes' \
+  ./ ubuntu@81.70.235.230:/srv/noisefilter/
+```
+
+Then activate the versioned systemd and Nginx files before starting writers:
 
 ```bash
 set -eu
 /srv/noisefilter/blog/.venv/bin/pip install -r /srv/noisefilter/blog/requirements.txt
-sudo systemctl restart noisefilter
+sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+sudo install -m 0755 /srv/noisefilter/deploy/noisefilter-certbot-deploy-hook.sh \
+  /etc/letsencrypt/renewal-hooks/deploy/noisefilter-reload-nginx
+sudo install -m 0755 /srv/noisefilter/deploy/apply-runtime-config.sh /usr/local/sbin/noisefilter-apply-runtime-config
+sudo /usr/local/sbin/noisefilter-apply-runtime-config /srv/noisefilter
+sudo systemctl start noisefilter
 sudo systemctl is-active noisefilter
-curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-release-home.html
-rg -q '<title>\u964d\u566a' /tmp/noisefilter-release-home.html
+if ! curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-release-home.html \
+  || ! rg -q '<title>\u964d\u566a' /tmp/noisefilter-release-home.html; then
+  printf 'release health check failed; Web remains stopped and maintenance stays active.\n' >&2
+  sudo systemctl stop noisefilter
+  exit 1
+fi
+sudo rm -f /var/lock/noisefilter-maintenance
+sudo systemctl start cron
+sudo systemctl is-active cron nginx noisefilter
 ```
+
+If activation fails, leave the maintenance flag in place and keep Web/cron
+stopped; use the rollback below. Do not merely remove the flag after a failed
+health check.
 
 ## Checks and logs
 
@@ -178,33 +245,64 @@ ROLLBACK_DIR="/var/backups/noisefilter/$ROLLBACK_RELEASE"
 SAFETY_DIR="/var/backups/noisefilter/post-rollback-safety-$(date -u +%Y%m%dT%H%M%SZ)"
 sudo test -s "$ROLLBACK_DIR/code.tar.gz"
 sudo test -s "$ROLLBACK_DIR/daily_issues.tar.gz"
+sudo test -s "$ROLLBACK_DIR/noisefilter.service"
+sudo test -s "$ROLLBACK_DIR/noisefilter.nginx.conf"
+sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lock/noisefilter-write.lock
+sudo install -m 0644 /dev/null /var/lock/noisefilter-maintenance
+sudo systemctl stop noisefilter
+sudo systemctl stop cron
+exec 9>>/var/lock/noisefilter-write.lock
+flock -x 9
+if pgrep -u ubuntu -f '[r]un\.sh (daily-brief|hot-watch|materials|signals|publish-daily)' >/dev/null; then
+  printf 'A writer is still running; wait for it to finish, then retry.\n' >&2
+  exit 1
+fi
 sudo install -d -m 0700 "$SAFETY_DIR"
+sudo install -m 0644 /etc/systemd/system/noisefilter.service "$SAFETY_DIR/noisefilter.service"
+sudo install -m 0644 /etc/nginx/sites-available/noisefilter "$SAFETY_DIR/noisefilter.nginx.conf"
+sudo install -m 0755 /srv/noisefilter/deploy/apply-runtime-config.sh /usr/local/sbin/noisefilter-apply-runtime-config
 sudo tar -C /srv/noisefilter \
   --exclude='./.git' --exclude='./.venv' --exclude='./blog/.venv' \
   --exclude='./archive' --exclude='./blog/data' --exclude='./config/.env' \
+  --exclude='./logs' --exclude='./backups' \
   -czf "$SAFETY_DIR/code.tar.gz" .
 sudo tar -C /srv/noisefilter/blog/data \
   -czf "$SAFETY_DIR/daily_issues.tar.gz" daily_issues
+sudo tar -tzf "$SAFETY_DIR/code.tar.gz" >/dev/null
+sudo tar -tzf "$SAFETY_DIR/daily_issues.tar.gz" >/dev/null
 
 CODE_STAGE="$(mktemp -d)"
 ISSUES_STAGE="$(mktemp -d)"
+RUNTIME_STAGE="$(mktemp -d)"
 sudo tar -xzf "$ROLLBACK_DIR/code.tar.gz" -C "$CODE_STAGE"
 sudo tar -xzf "$ROLLBACK_DIR/daily_issues.tar.gz" -C "$ISSUES_STAGE"
-sudo systemctl stop noisefilter
+sudo install -d -m 0755 "$RUNTIME_STAGE/deploy"
+sudo install -m 0644 "$ROLLBACK_DIR/noisefilter.service" "$RUNTIME_STAGE/deploy/noisefilter.service"
+sudo install -m 0644 "$ROLLBACK_DIR/noisefilter.nginx.conf" "$RUNTIME_STAGE/deploy/noisefilter.nginx.conf"
+sudo test -d "$ISSUES_STAGE/daily_issues"
 sudo rsync -a --delete \
   --exclude '.git' --exclude '.venv/' --exclude 'blog/.venv/' \
   --exclude 'archive/' --exclude 'blog/data/' --exclude 'config/.env' \
+  --exclude 'logs/' --exclude 'backups/' \
   "$CODE_STAGE/" /srv/noisefilter/
 sudo rm -rf /srv/noisefilter/blog/data/daily_issues
 sudo install -d -o ubuntu -g ubuntu -m 0755 /srv/noisefilter/blog/data/daily_issues
 sudo rsync -a "$ISSUES_STAGE/daily_issues/" /srv/noisefilter/blog/data/daily_issues/
 sudo chown -R ubuntu:ubuntu /srv/noisefilter/blog/data/daily_issues
 /srv/noisefilter/blog/.venv/bin/pip install -r /srv/noisefilter/blog/requirements.txt
+sudo /usr/local/sbin/noisefilter-apply-runtime-config "$RUNTIME_STAGE"
 sudo systemctl restart noisefilter
 sudo systemctl is-active noisefilter
-curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-rollback-home.html
-rg -q '<title>\u964d\u566a' /tmp/noisefilter-rollback-home.html
-sudo rm -rf "$CODE_STAGE" "$ISSUES_STAGE"
+if ! curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-rollback-home.html \
+  || ! rg -q '<title>\u964d\u566a' /tmp/noisefilter-rollback-home.html; then
+  printf 'rollback health check failed; Web remains stopped and maintenance stays active.\n' >&2
+  sudo systemctl stop noisefilter
+  exit 1
+fi
+sudo rm -f /var/lock/noisefilter-maintenance
+sudo systemctl start cron
+sudo systemctl is-active cron nginx noisefilter
+sudo rm -rf "$CODE_STAGE" "$ISSUES_STAGE" "$RUNTIME_STAGE"
 ```
 
 This procedure never replaces `/srv/noisefilter/archive`, unrelated files under

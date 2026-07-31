@@ -5,6 +5,23 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# Production deploys create this lock outside the rsync target. The re-entrant
+# marker prevents daily-brief's nested run.sh calls from deadlocking. Local
+# development remains unchanged on systems without flock or the provisioned lock.
+DEPLOY_WRITE_LOCK="/var/lock/noisefilter-write.lock"
+DEPLOY_MAINTENANCE_FLAG="/var/lock/noisefilter-maintenance"
+if command -v flock >/dev/null 2>&1 && [ -e "$DEPLOY_WRITE_LOCK" ]; then
+  if [ -e "$DEPLOY_MAINTENANCE_FLAG" ] && [ "${NOISEFILTER_MAINTENANCE_BYPASS:-0}" != "1" ]; then
+    printf '[maintenance] deployment in progress; retry later\n' >&2
+    exit 75
+  fi
+  if [ -z "${NOISEFILTER_LOCK_HELD:-}" ]; then
+    exec 9>>"$DEPLOY_WRITE_LOCK"
+    flock -x 9
+    export NOISEFILTER_LOCK_HELD=1
+  fi
+fi
+
 usage() {
   echo ""
   echo "用法: ./run.sh <命令> [选项]"

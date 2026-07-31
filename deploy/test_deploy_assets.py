@@ -6,6 +6,12 @@ ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
 
 
+def section(text, heading, next_heading=None):
+    start = text.index(heading)
+    end = text.index(next_heading, start) if next_heading else len(text)
+    return text[start:end]
+
+
 class DeploymentAssetTests(unittest.TestCase):
     def test_gunicorn_is_a_bounded_blog_dependency(self):
         requirements = (ROOT / "blog" / "requirements.txt").read_text(encoding="utf-8")
@@ -44,13 +50,32 @@ class DeploymentAssetTests(unittest.TestCase):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("sudo env SECRET_KEY=", readme)
         self.assertIn("/etc/noisefilter.env", readme)
-        self.assertIn("chmod(0o600)", readme)
+        self.assertNotIn("path.write_text(", readme)
+        open_at = readme.index("os.open(")
+        write_at = readme.index("os.fdopen(")
+        replace_at = readme.index("os.replace(")
+        self.assertLess(open_at, write_at)
+        self.assertLess(write_at, replace_at)
+        self.assertIn("0o600", readme[open_at:write_at])
 
     def test_search_has_a_dedicated_rate_limit(self):
         nginx = (DEPLOY / "noisefilter.nginx.conf").read_text(encoding="utf-8")
         self.assertIn("zone=noisefilter_search", nginx)
         self.assertIn("location = /search", nginx)
         self.assertIn("limit_req zone=noisefilter_search", nginx)
+
+    def test_versioned_nginx_keeps_tls_and_uses_an_http_bootstrap(self):
+        nginx = (DEPLOY / "noisefilter.nginx.conf").read_text(encoding="utf-8")
+        bootstrap = (DEPLOY / "noisefilter.bootstrap.nginx.conf").read_text(encoding="utf-8")
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        self.assertIn("listen 443 ssl", nginx)
+        self.assertIn("/etc/letsencrypt/live/yishucc.top/fullchain.pem", nginx)
+        self.assertIn("/.well-known/acme-challenge/", bootstrap)
+        self.assertIn("noisefilter.bootstrap.nginx.conf", readme)
+        self.assertIn("certbot certonly --webroot", readme)
+        self.assertNotIn("certbot --nginx", readme)
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        self.assertIn("noisefilter-certbot-deploy-hook.sh", routine)
 
     def test_static_cache_is_short_enough_for_rollback(self):
         nginx = (DEPLOY / "noisefilter.nginx.conf").read_text(encoding="utf-8")
@@ -70,6 +95,56 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn("daily_issues.tar.gz", readme)
         self.assertIn("Never perform a code-only rollback", readme)
         self.assertIn("sudo systemctl restart noisefilter", readme)
+
+    def test_code_sync_and_restore_preserve_all_runtime_directories(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        self.assertGreaterEqual(readme.count("--exclude 'logs/'"), 2)
+        self.assertGreaterEqual(readme.count("--exclude 'backups/'"), 2)
+        self.assertGreaterEqual(readme.count("--exclude='./logs'"), 2)
+        self.assertGreaterEqual(readme.count("--exclude='./backups'"), 2)
+
+    def test_updates_and_rollbacks_apply_versioned_runtime_configs(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        rollback = section(readme, "## Rollback")
+        self.assertIn("apply-runtime-config.sh", routine)
+        self.assertIn("apply-runtime-config.sh", rollback)
+        self.assertIn('$BACKUP_DIR/noisefilter.nginx.conf', routine)
+        self.assertIn('$BACKUP_DIR/noisefilter.service', routine)
+        self.assertIn('$ROLLBACK_DIR/noisefilter.nginx.conf', rollback)
+        self.assertIn("RUNTIME_STAGE", rollback)
+
+        script = (DEPLOY / "apply-runtime-config.sh").read_text(encoding="utf-8")
+        self.assertIn("nginx -t", script)
+        self.assertIn("systemctl reload nginx", script)
+        self.assertIn("restore_previous", script)
+        self.assertIn("trap rollback_on_error ERR", script)
+        self.assertIn("rm -f /etc/nginx/sites-enabled/noisefilter", script)
+
+    def test_all_writers_are_quiesced_before_backup_or_restore(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        rollback = section(readme, "## Rollback")
+        for block in (routine, rollback):
+            stop_web = block.index("sudo systemctl stop noisefilter")
+            stop_cron = block.index("sudo systemctl stop cron")
+            process_check = block.index("pgrep")
+            first_backup = block.index("-czf")
+            self.assertLess(stop_web, first_backup)
+            self.assertLess(stop_cron, first_backup)
+            self.assertLess(process_check, first_backup)
+            self.assertIn("sudo systemctl start cron", block)
+            self.assertGreaterEqual(block.count("sudo systemctl stop noisefilter"), 2)
+            self.assertLess(
+                block.index("health check failed"),
+                block.index("sudo rm -f /var/lock/noisefilter-maintenance"),
+            )
+
+    def test_run_sh_uses_the_shared_writer_lock_when_deployed(self):
+        run_sh = (ROOT / "run.sh").read_text(encoding="utf-8")
+        self.assertIn("/var/lock/noisefilter-write.lock", run_sh)
+        self.assertIn("NOISEFILTER_LOCK_HELD", run_sh)
+        self.assertIn("flock -x", run_sh)
 
 
 if __name__ == "__main__":
