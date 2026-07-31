@@ -140,6 +140,45 @@ def test_revision_draft_preserves_history_and_only_merges_same_topic_evidence():
     assert result["attention"][0]["sources"][0]["source_id"] == "old-c"
 
 
+def test_revision_draft_converts_legacy_enums_without_mutating_snapshot():
+    published = {
+        "issue_date": "2026-07-10",
+        "published_at": "2026-07-10T09:00:00",
+        "topics": [topic()],
+        "attention": [],
+    }
+    published["topics"][0]["affected_roles"] = ["AI 产品", "技术"]
+    published["topics"][0]["verification_status"] = "有争议"
+    published["topics"][0]["sources"][0]["source_type"] = "官方信息"
+    before = deepcopy(published)
+
+    result = revision_draft(published)
+    revised = result["topics"][0]
+
+    assert revised["affected_roles"] == ["ai_product", "engineering"]
+    assert revised["verification_status"] == "disputed"
+    assert revised["sources"][0]["source_type"] == "official"
+    assert published == before
+
+
+def test_revision_draft_omits_unknown_enum_codes_instead_of_writing_them_back():
+    published = {
+        "issue_date": "2026-07-10",
+        "published_at": "2026-07-10T09:00:00",
+        "topics": [topic()],
+        "attention": [],
+    }
+    published["topics"][0]["affected_roles"] = ["future_role"]
+    published["topics"][0]["verification_status"] = "future_status"
+    published["topics"][0]["sources"][0]["source_type"] = "future_source_type"
+
+    revised = revision_draft(published)["topics"][0]
+
+    assert "affected_roles" not in revised
+    assert "verification_status" not in revised
+    assert "source_type" not in revised["sources"][0]
+
+
 def test_append_editor_event_uses_supplied_clock():
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "events.jsonl"

@@ -5,10 +5,77 @@ from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 
-from daily_issues import DAILY_TEXT_LIMITS
+from daily_issues import (
+    AFFECTED_ROLES,
+    DAILY_TEXT_LIMITS,
+    SOURCE_TYPES,
+    TOPIC_VERIFICATION_STATUSES,
+)
 
 
 EDITABLE_FIELDS = {"title", "what_happened", "discussion_focus", "why_ranked", "category", "missing_angle"}
+
+_LEGACY_ROLE_CODES = {
+    "AI 产品": "ai_product",
+    "创业": "founder",
+    "技术": "engineering",
+    "内容": "content",
+    "政策": "policy",
+    "安全": "security",
+}
+_LEGACY_VERIFICATION_CODES = {
+    "已核验": "verified",
+    "多方报道": "multi_source",
+    "有争议": "disputed",
+    "待观察": "watching",
+    "未核验": "unverified",
+}
+_LEGACY_SOURCE_TYPE_CODES = {
+    "一手来源": "primary",
+    "官方信息": "official",
+    "权威媒体": "authoritative_media",
+    "行业媒体": "industry_media",
+    "社区讨论": "community",
+}
+
+
+def _revision_protocol_codes(topic):
+    """Translate known historical labels only when creating a new revision."""
+    result = deepcopy(topic) if isinstance(topic, dict) else {}
+    roles = result.get("affected_roles")
+    if isinstance(roles, list):
+        normalized = []
+        for value in roles:
+            code = _LEGACY_ROLE_CODES.get(value, value if value in AFFECTED_ROLES else "")
+            if code and code not in normalized:
+                normalized.append(code)
+        if normalized:
+            result["affected_roles"] = normalized
+        else:
+            result.pop("affected_roles", None)
+
+    status = result.get("verification_status")
+    if status is not None:
+        code = _LEGACY_VERIFICATION_CODES.get(
+            status, status if status in TOPIC_VERIFICATION_STATUSES else ""
+        )
+        if code:
+            result["verification_status"] = code
+        else:
+            result.pop("verification_status", None)
+
+    for source in result.get("sources") or []:
+        if not isinstance(source, dict) or "source_type" not in source:
+            continue
+        source_type = source.get("source_type")
+        code = _LEGACY_SOURCE_TYPE_CODES.get(
+            source_type, source_type if source_type in SOURCE_TYPES else ""
+        )
+        if code:
+            source["source_type"] = code
+        else:
+            source.pop("source_type", None)
+    return result
 
 
 def trusted_draft(cache, *, expected_date):
@@ -42,7 +109,10 @@ def _merge_trusted_sources(base_topic, current_topic=None):
 
 
 def revision_draft(published_issue, current_draft=None):
-    published_topics = deepcopy((published_issue or {}).get("topics") or [])
+    published_topics = [
+        _revision_protocol_codes(row)
+        for row in (published_issue or {}).get("topics") or []
+    ]
     if not published_topics:
         raise ValueError("已发布简报没有可修订主题")
     current_draft = deepcopy(current_draft or {})
@@ -55,7 +125,8 @@ def revision_draft(published_issue, current_draft=None):
     topics = [_merge_trusted_sources(row, current_pool.get(str(row["topic_id"]))) for row in published_topics]
     top_ids = {str(row["topic_id"]) for row in topics}
     attention, attention_ids = [], set()
-    for row in (published_issue or {}).get("attention") or []:
+    for raw_row in (published_issue or {}).get("attention") or []:
+        row = _revision_protocol_codes(raw_row)
         topic_id = str(row.get("topic_id") or "")
         if topic_id and topic_id not in top_ids and topic_id not in attention_ids:
             attention.append(_merge_trusted_sources(row, current_pool.get(topic_id)))
