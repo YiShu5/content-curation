@@ -212,7 +212,7 @@ python app.py
 ```dotenv
 BLOG_ADMIN_PASSWORD=
 SECRET_KEY=
-BLOG_TIMEZONE=America/Los_Angeles
+BLOG_TIMEZONE=Asia/Shanghai
 PUBLIC_BASE_URL=
 # DAILY_ISSUES_DIR=/persistent/path/daily_issues
 # SIGNAL_CACHE_PATH=/persistent-or-local/path/today_signal.json

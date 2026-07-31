@@ -35,6 +35,42 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn("rg -q '<title>\u964d\u566a", readme)
         self.assertIn("curl --noproxy '*' --max-time 45 -fsS http://81.70.235.230/", readme)
 
+    def test_production_timezone_matches_operations_contract(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        self.assertIn("BLOG_TIMEZONE=Asia/Shanghai", readme)
+        self.assertNotIn("BLOG_TIMEZONE=America/Los_Angeles", readme)
+
+    def test_secret_generation_does_not_pass_secrets_via_sudo_environment(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("sudo env SECRET_KEY=", readme)
+        self.assertIn("/etc/noisefilter.env", readme)
+        self.assertIn("chmod(0o600)", readme)
+
+    def test_search_has_a_dedicated_rate_limit(self):
+        nginx = (DEPLOY / "noisefilter.nginx.conf").read_text(encoding="utf-8")
+        self.assertIn("zone=noisefilter_search", nginx)
+        self.assertIn("location = /search", nginx)
+        self.assertIn("limit_req zone=noisefilter_search", nginx)
+
+    def test_static_cache_is_short_enough_for_rollback(self):
+        nginx = (DEPLOY / "noisefilter.nginx.conf").read_text(encoding="utf-8")
+        self.assertNotIn("expires 1h", nginx)
+        self.assertNotIn("max-age=3600", nginx)
+
+    def test_routine_update_creates_paired_code_and_issue_backups(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        self.assertIn("code.tar.gz", readme)
+        self.assertIn("daily_issues.tar.gz", readme)
+        self.assertIn("/var/backups/noisefilter", readme)
+        self.assertIn("PREVIOUS_RELEASE", readme)
+
+    def test_rollback_restores_code_and_daily_issues_as_a_pair(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        self.assertIn("post-rollback-safety", readme)
+        self.assertIn("daily_issues.tar.gz", readme)
+        self.assertIn("Never perform a code-only rollback", readme)
+        self.assertIn("sudo systemctl restart noisefilter", readme)
+
 
 if __name__ == "__main__":
     unittest.main()
