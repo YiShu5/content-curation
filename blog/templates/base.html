@@ -5,8 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}降噪{% endblock %}</title>
     <meta name="description" content="{% block meta_description %}降噪每天合并重复 AI 信息，核验来源，最多留下 3 条可能影响下一步判断的变化。{% endblock %}">
+    <meta name="robots" content="{% block robots %}index,follow{% endblock %}">
     <meta property="og:site_name" content="降噪">
     <meta property="og:type" content="{% block og_type %}website{% endblock %}">
+    <meta property="og:title" content="{% block og_title %}降噪｜AI 信息判断{% endblock %}">
+    <meta property="og:description" content="{% block og_description %}降噪每天合并重复 AI 信息，核验来源，最多留下 3 条可能影响下一步判断的变化。{% endblock %}">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/daily.css') }}">

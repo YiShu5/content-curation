@@ -60,6 +60,16 @@ def test_plain_search_renders_results_without_pretending_to_answer():
     assert "基于这些材料的回答" not in html
 
 
+def test_empty_result_state_is_announced_without_pretending_to_answer():
+    with patch.object(app_module, "load_archive_records", return_value=[]), patch.object(
+        embeddings, "search", return_value=[]
+    ):
+        html = _client().get("/search?q=不存在的主题").get_data(as_text=True)
+    assert 'class="empty-state" role="status"' in html
+    assert "暂时没有找到" in html
+    assert "基于这些材料的回答" not in html
+
+
 def test_question_answer_maps_every_reference_to_a_real_link():
     bundle = {
         "answer": "这周更值得关注 Agent 的生产落地。[1] [2]",

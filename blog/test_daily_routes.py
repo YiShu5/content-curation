@@ -243,6 +243,7 @@ def test_unrecoverable_dated_issue_is_friendly_503_not_404():
     assert response.status_code == 503
     assert "这期简报暂时无法读取" in html
     assert "DailyIssueCorrupt" not in html
+    assert '<meta name="robots" content="noindex,nofollow">' in html
 
 
 def test_main_line_and_editor_note_render_on_home_and_dated_pages():

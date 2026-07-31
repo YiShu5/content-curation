@@ -54,7 +54,7 @@
 {% if error %}
 <div class="empty-state" role="status"><p>{{ error }}</p></div>
 {% elif query and not results and not answer %}
-<div class="empty-state"><p>暂时没有找到与「{{ query }}」相关的内容。换个更具体的说法，或去深度精选浏览。</p></div>
+<div class="empty-state" role="status"><p>暂时没有找到与「{{ query }}」相关的内容。换个更具体的说法，或去深度精选浏览。</p></div>
 {% endif %}
 
 {% if results %}

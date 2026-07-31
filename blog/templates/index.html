@@ -3,14 +3,14 @@
 {% block title %}{% if issue %}降噪｜{{ issue.issue_date }} 每日判断{% else %}降噪｜每天 5 分钟看清 AI 变化{% endif %}{% endblock %}
 {% block meta_description %}{% if issue %}{{ issue.topics[0].importance_reason }}{% else %}合并重复、核验来源，每天最多留下 3 条可能影响下一步判断的 AI 变化。{% endif %}{% endblock %}
 {% block og_type %}{% if issue %}article{% else %}website{% endif %}{% endblock %}
+{% block og_title %}{% if issue %}降噪｜{{ issue.issue_date }} 每日判断{% else %}降噪｜每天 5 分钟看清 AI 变化{% endif %}{% endblock %}
+{% block og_description %}{% if issue %}{{ issue.topics[0].importance_reason }}{% else %}合并重复、核验来源，每天最多留下 3 条可能影响下一步判断的 AI 变化。{% endif %}{% endblock %}
 {% block body_class %}daily-page home-judgment-page{% endblock %}
 {% block header_actions %}{% if is_admin %}{% include "_admin_daily_dialog.html" %}{% endif %}{% endblock %}
 {% block extra_styles %}{% if is_admin %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-daily.css') }}">{% endif %}{% endblock %}
 {% block extra_head %}
 {% if issue %}
 <link rel="canonical" href="{{ canonical_url }}">
-<meta property="og:title" content="降噪｜{{ issue.issue_date }} 每日判断">
-<meta property="og:description" content="{{ issue.topics[0].importance_reason }}">
 <meta property="og:url" content="{{ canonical_url }}">
 <meta property="og:image" content="{{ og_image_url }}">
 {% endif %}

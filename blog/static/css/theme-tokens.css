@@ -134,3 +134,14 @@ body, body.daily-page { background: var(--p-paper); color: var(--p-ink); }
 .daily-topic { border-radius: var(--p-r-l) !important; }
 .daily-focus { border-radius: var(--p-r-m) !important; }
 .daily-attention { border-radius: var(--p-r-l) !important; }
+
+/* 所有键盘可交互元素保留清晰焦点环；鼠标点击不额外显示。 */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 3px solid rgba(46, 159, 230, 0.58) !important;
+  outline-offset: 3px !important;
+}

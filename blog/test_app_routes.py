@@ -59,6 +59,9 @@ def test_library_page_renders_grid():
     assert 'id="deep-library"' in html
     assert "暂无内容" in html
     assert '<meta name="description" content="降噪每天合并重复 AI 信息' in html
+    assert '<meta name="robots" content="index,follow">' in html
+    assert '<meta property="og:title" content="降噪｜AI 信息判断">' in html
+    assert '<meta property="og:description" content="降噪每天合并重复 AI 信息' in html
     print("✓ library page renders grid")
 
 
@@ -106,6 +109,43 @@ def test_custom_404_keeps_product_navigation_and_next_steps():
     assert "这条信息没有留下来" in html
     assert "返回今日判断" in html and "去问降噪" in html
     assert "每日判断" in html and "深度精选" in html and "问降噪" in html
+    assert '<meta name="robots" content="noindex,nofollow">' in html
+
+
+def test_every_blank_target_has_noopener_and_noreferrer():
+    import re
+
+    templates = Path(__file__).parent / "templates"
+    for path in templates.glob("*.html"):
+        source = path.read_text(encoding="utf-8")
+        for tag in re.findall(r'<a\b[^>]*target="_blank"[^>]*>', source, re.DOTALL):
+            rel = re.search(r'rel="([^"]+)"', tag)
+            assert rel is not None, f"missing rel: {path.name}: {tag}"
+            tokens = set(rel.group(1).split())
+            assert {"noopener", "noreferrer"} <= tokens, \
+                f"unsafe rel: {path.name}: {tag}"
+
+
+def test_every_template_image_has_nonempty_alt_text():
+    import re
+
+    templates = Path(__file__).parent / "templates"
+    for path in templates.glob("*.html"):
+        source = path.read_text(encoding="utf-8")
+        for tag in re.findall(r"<img\b[^>]*>", source, re.DOTALL):
+            alt = re.search(r'alt="([^"]+)"', tag)
+            assert alt is not None and alt.group(1).strip(), \
+                f"missing alt: {path.name}: {tag}"
+
+
+def test_global_keyboard_focus_ring_is_visible():
+    css = (Path(__file__).parent / "static" / "css" / "theme-tokens.css").read_text(
+        encoding="utf-8"
+    )
+    assert "a:focus-visible" in css
+    assert "button:focus-visible" in css
+    assert "input:focus-visible" in css
+    assert "outline:" in css and "outline-offset:" in css
 
 
 def test_ingest_status_passes_through_record_id():
@@ -235,6 +275,9 @@ if __name__ == "__main__":
     test_library_page_renders_grid()
     test_detail_related_prefers_cover_url()
     test_custom_404_keeps_product_navigation_and_next_steps()
+    test_every_blank_target_has_noopener_and_noreferrer()
+    test_every_template_image_has_nonempty_alt_text()
+    test_global_keyboard_focus_ring_is_visible()
     test_ingest_status_passes_through_record_id()
     test_detail_quote_anchor()
     test_missing_attention_promote_does_not_write_positive_log()
