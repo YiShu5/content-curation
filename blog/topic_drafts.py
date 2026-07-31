@@ -23,6 +23,10 @@ def _clean_text(value):
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
+def _optional_text(value):
+    return _clean_text(value) if isinstance(value, str) else ""
+
+
 def _one_sentence(value):
     text = _clean_text(value)
     if not text:
@@ -75,15 +79,17 @@ def normalize_source_item(item, verification_status="unchecked"):
         "canonical_url": canonical,
         "publisher": _clean_text(item.get("source") or urlsplit(canonical).netloc),
         "publisher_key": publisher_key,
-        "published_at": str(item.get("publishedAt") or item.get("published_at") or ""),
+        "published_at": _optional_text(
+            item.get("publishedAt") or item.get("published_at")
+        ),
         "is_primary": bool(item.get("is_primary") is True),
         "verification_status": str(verification_status or "unchecked"),
         "provider_score": _safe_int(item.get("score")),
     }
-    author = _clean_text(item.get("author"))
-    source_type = _clean_text(item.get("source_type"))
-    intake_at = _clean_text(item.get("intake_at") or item.get("fetched_at"))
-    reviewed_at = _clean_text(item.get("reviewed_at"))
+    author = _optional_text(item.get("author"))
+    source_type = _optional_text(item.get("source_type"))
+    intake_at = _optional_text(item.get("intake_at") or item.get("fetched_at"))
+    reviewed_at = _optional_text(item.get("reviewed_at"))
     if author:
         result["author"] = author[:DAILY_TEXT_LIMITS["source_author_max"]]
     if source_type in SOURCE_TYPES:

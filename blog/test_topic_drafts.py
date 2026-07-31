@@ -330,6 +330,26 @@ def test_new_sources_store_internal_source_type_codes_only():
     assert "source_type" not in legacy_label
 
 
+def test_malformed_provenance_metadata_is_omitted_not_stringified():
+    source = normalize_source_item(item(
+        "Malformed metadata",
+        "https://official.test/malformed",
+        "Official",
+        author={"name": "Alice"},
+        publishedAt={"date": "2026-07-31"},
+        fetched_at=1780000000.25,
+        reviewed_at=["today"],
+        source_type=["official"],
+    ))
+
+    assert source["published_at"] == ""
+    assert "author" not in source
+    assert "intake_at" not in source
+    assert "reviewed_at" not in source
+    assert "source_type" not in source
+    assert "{'name': 'Alice'}" not in str(source)
+
+
 if __name__ == "__main__":
     test_same_publisher_does_not_inflate_source_count()
     test_tracking_variants_are_globally_deduped_before_clustering()
@@ -345,4 +365,5 @@ if __name__ == "__main__":
     test_explicit_zero_limits_select_nothing()
     test_editor_topic_keeps_only_supported_affected_roles_and_status()
     test_new_sources_store_internal_source_type_codes_only()
+    test_malformed_provenance_metadata_is_omitted_not_stringified()
     print("\n全部通过 ✅")

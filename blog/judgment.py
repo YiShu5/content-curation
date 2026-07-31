@@ -61,6 +61,10 @@ _OVERRIDE_KEY_PATTERN = re.compile(
 )
 
 
+def _text_value(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
 def historical_topic_key(issue_date, topic):
     """Build a stable display-layer key without relying on list position."""
     issue_date = str(issue_date or "").strip()
@@ -123,7 +127,7 @@ def _role_labels(values):
 
 def _source_view(source):
     row = deepcopy(source) if isinstance(source, dict) else {}
-    explicit_type = str(row.get("source_type") or "").strip()
+    explicit_type = _text_value(row.get("source_type"))
     if explicit_type:
         source_type = _SOURCE_TYPE_LABELS.get(explicit_type, "来源类型未知")
     elif row.get("is_primary") is True:
@@ -132,10 +136,10 @@ def _source_view(source):
         source_type = ""
     row["source_type_label"] = source_type
     row["verification_label"] = _SOURCE_VERIFICATION_LABELS.get(
-        str(row.get("verification_status") or ""), "未核验"
+        _text_value(row.get("verification_status")), "未核验"
     )
     for field in ("author", "intake_at", "reviewed_at"):
-        row[field] = str(row.get(field) or "").strip()
+        row[field] = _text_value(row.get(field))
     return row
 
 

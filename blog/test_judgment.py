@@ -110,6 +110,24 @@ def test_unknown_enum_codes_use_conservative_labels_and_never_crash():
     assert topic["sources"][0]["source_type_label"] == "来源类型未知"
 
 
+def test_malformed_source_metadata_is_hidden_in_the_view_model():
+    issue = _issue(sources=[_source(
+        "one",
+        "Official",
+        author={"name": "Alice"},
+        source_type={"code": "official"},
+        intake_at=1780000000,
+        reviewed_at=["today"],
+    )])
+
+    source = judgment.prepare_issue(issue, [issue])["topics"][0]["sources"][0]
+
+    assert source["author"] == ""
+    assert source["intake_at"] == ""
+    assert source["reviewed_at"] == ""
+    assert source["source_type_label"] == ""
+
+
 def test_issue_metrics_use_deduplicated_real_snapshot_values():
     issue = _issue(sources=[_source("one", "Official")])
     second_topic = deepcopy(issue["topics"][0])
