@@ -205,6 +205,55 @@ def test_draft_preview_publish_duplicate_and_audit():
         assert event["ts"] == "2026-07-11T09:30:00-07:00" and event["kind"] == "publish"
 
 
+def test_preview_uses_historical_overrides_and_real_timeline_count():
+    original_override_path = app.config["TOPIC_OVERRIDES_PATH"]
+    try:
+        with TemporaryDirectory() as tmp:
+            client = admin_client(tmp)
+            headers = {"X-CSRF-Token": "known-token"}
+            override_path = Path(tmp) / "topic-overrides.json"
+            override_path.write_text(json.dumps({
+                "version": 1,
+                "overrides": {
+                    "2026-07-10:topic-old": "topic-canonical-event",
+                    "2026-07-11:topic-new": "topic-canonical-event",
+                },
+            }), encoding="utf-8")
+            app.config["TOPIC_OVERRIDES_PATH"] = str(override_path)
+
+            old_cache = cache("2026-07-10")
+            old_cache["daily_draft"]["topics"] = [topic("topic-old")]
+            old_now = datetime.fromisoformat("2026-07-10T09:30:00-07:00")
+            with patch("app._local_now", return_value=old_now), patch(
+                "today_signal.read_signal_cache", return_value=old_cache
+            ):
+                published = client.post(
+                    "/admin/daily/2026-07-10/publish",
+                    headers=headers,
+                    json={"topics": [{"topic_id": "topic-old"}]},
+                )
+                assert published.status_code == 201
+
+            new_cache = cache("2026-07-11")
+            new_cache["daily_draft"]["topics"] = [topic("topic-new")]
+            new_now = datetime.fromisoformat("2026-07-11T09:30:00-07:00")
+            with patch("app._local_now", return_value=new_now), patch(
+                "today_signal.read_signal_cache", return_value=new_cache
+            ):
+                preview = client.post(
+                    "/admin/daily/2026-07-11/preview",
+                    headers=headers,
+                    json={"preview_surface": "home", "topics": [{"topic_id": "topic-new"}]},
+                )
+            html = preview.get_json()["html"]
+
+        assert preview.status_code == 200
+        assert 'href="/topic/topic-canonical-event"' in html
+        assert "2 次更新" in html
+    finally:
+        app.config["TOPIC_OVERRIDES_PATH"] = original_override_path
+
+
 def test_publish_validation_and_revision_conflict():
     with TemporaryDirectory() as tmp:
         client = admin_client(tmp)
@@ -326,6 +375,7 @@ if __name__ == "__main__":
     test_admin_posts_require_csrf_but_track_stays_public()
     test_admin_mutations_proceed_with_known_csrf_and_admin_html_is_not_cached()
     test_draft_preview_publish_duplicate_and_audit()
+    test_preview_uses_historical_overrides_and_real_timeline_count()
     test_publish_validation_and_revision_conflict()
     test_editor_rejects_non_object_json_and_reports_audit_failure_after_commit()
     test_missing_cache_blocks_first_publish_but_not_stored_revision()

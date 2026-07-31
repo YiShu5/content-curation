@@ -525,7 +525,13 @@ def _editor_request(issue_date, action):
                 return {"status": "bad_request", "message": "preview_surface 无效"}, 400
             issue = store.preview(issue_date, selected, attention, now=_local_now(),
                                   main_line=main_line, editor_note=editor_note)
-            issue = judgment.prepare_issue(issue, [issue])
+            history = [
+                row for row in store.list_issues()
+                if row.get("issue_date") != issue_date
+            ] + [issue]
+            issue = judgment.prepare_issue(
+                issue, history, overrides=_topic_overrides()
+            )
             rendered = render_template("_daily_brief.html", issue=issue, daily_error="",
                                        is_home=surface == "home", is_current_day=issue_date == today)
             return {"status": "ok", "html": rendered}
