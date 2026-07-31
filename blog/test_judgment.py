@@ -155,6 +155,38 @@ def test_timeline_links_only_exact_topic_id_and_is_newest_first():
     assert judgment.build_topic_timeline([newest], "missing") == []
 
 
+def test_confirmed_historical_overrides_merge_without_mutating_issues():
+    newest = _issue("2026-07-31", "topic-new-report")
+    older = _issue("2026-07-25", "topic-old-report")
+    similar = _issue("2026-07-30", "topic-unconfirmed")
+    similar["topics"][0]["title"] = newest["topics"][0]["title"]
+    issues = [older, similar, newest]
+    before = deepcopy(issues)
+    overrides = {
+        "2026-07-25:topic-old-report": "topic-confirmed-event",
+        "2026-07-31:topic-new-report": "topic-confirmed-event",
+    }
+
+    rows = judgment.build_topic_timeline(
+        issues, "topic-confirmed-event", overrides=overrides
+    )
+
+    assert [row["issue_date"] for row in rows] == ["2026-07-31", "2026-07-25"]
+    assert all(row["topic_id"] == "topic-confirmed-event" for row in rows)
+    assert "2026-07-30" not in {row["issue_date"] for row in rows}
+    assert issues == before
+
+
+def test_override_keys_use_date_and_stable_record_identifier_not_list_index():
+    topic = _issue()["topics"][0]
+    assert judgment.historical_topic_key("2026-07-31", topic) == \
+        "2026-07-31:topic-one"
+    assert judgment.historical_topic_key(
+        "2026-07-31", {"record_id": "immutable-record"}
+    ) == "2026-07-31:record:immutable-record"
+    assert judgment.historical_topic_key("2026-07-31", {}) == ""
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:

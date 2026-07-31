@@ -190,6 +190,7 @@ python app.py
 
 - `/`：最新已发布一期
 - `/daily`：每日判断的往期变化
+- `/topic/<topic_id>`：同一 canonical topic 的历史时间线；人工确认的旧数据关联位于 `config/topic-overrides.json`，不会回写已发布快照
 - `/daily/YYYY-MM-DD`：可稳定分享的日期页
 - `/topic/<topic_id>`：严格按同一话题标识串联的变化时间线
 - `/library`：深度精选（卡片网格 + 话题/评级筛选）

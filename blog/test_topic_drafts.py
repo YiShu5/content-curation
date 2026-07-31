@@ -130,6 +130,28 @@ def test_topic_id_is_stable_when_cluster_input_order_changes():
     assert first["topic_id"] == second["topic_id"]
 
 
+def test_trusted_canonical_topic_id_is_used_for_new_content():
+    canonical = "topic-openai-agent-hugging-face-intrusion"
+    clusters = build_clusters(
+        [item(
+            "Release", "https://official.test/release", "Official",
+            canonical_topic_id=canonical,
+        )],
+        [{"member_indices": [1]}],
+    )
+    unsafe = build_clusters(
+        [item(
+            "Unsafe", "https://official.test/unsafe", "Official",
+            canonical_topic_id="../../not-a-topic",
+        )],
+        [{"member_indices": [1]}],
+    )
+
+    assert clusters[0]["topic_id"] == canonical
+    assert unsafe[0]["topic_id"].startswith("topic-")
+    assert unsafe[0]["topic_id"] != "../../not-a-topic"
+
+
 def test_duplicate_model_cluster_selection_is_ignored_and_reranked():
     rows = [
         item("One", "https://one.test/release", "One"),
@@ -316,6 +338,7 @@ if __name__ == "__main__":
     test_cluster_indices_are_validated_and_omitted_items_survive()
     test_llm_source_count_is_ignored_and_rank_is_contiguous()
     test_topic_id_is_stable_when_cluster_input_order_changes()
+    test_trusted_canonical_topic_id_is_used_for_new_content()
     test_duplicate_model_cluster_selection_is_ignored_and_reranked()
     test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster()
     test_attention_split_is_disjoint_and_uses_supported_statuses()

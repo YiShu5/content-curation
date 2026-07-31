@@ -84,7 +84,10 @@ def corrupt_current_issue(store, issue_date):
 def issue_client(now="2026-07-11T09:00:00-07:00"):
     old_config = {
         key: app.config.get(key)
-        for key in ("DAILY_ISSUES_DIR", "PUBLIC_BASE_URL", "BLOG_TIMEZONE", "TESTING")
+        for key in (
+            "DAILY_ISSUES_DIR", "PUBLIC_BASE_URL", "BLOG_TIMEZONE",
+            "TOPIC_OVERRIDES_PATH", "TESTING",
+        )
     }
     original_signal_cache = today_signal.SIGNAL_CACHE
     with TemporaryDirectory() as tmp:
@@ -94,6 +97,7 @@ def issue_client(now="2026-07-11T09:00:00-07:00"):
                 DAILY_ISSUES_DIR=str(root / "daily-issues"),
                 PUBLIC_BASE_URL="https://noise.example",
                 BLOG_TIMEZONE="America/Los_Angeles",
+                TOPIC_OVERRIDES_PATH=str(root / "topic-overrides.json"),
                 TESTING=True,
             )
             today_signal.SIGNAL_CACHE = root / "today-signal.json"
@@ -289,6 +293,40 @@ def test_topic_timeline_is_exact_newest_first_and_unknown_is_404():
     assert "第一次变化" in html and "第二次变化" in html
     assert "2026.07.10" not in html
     assert 'aria-current="page">每日判断' in html
+    assert unknown.status_code == 404
+
+
+def test_topic_timeline_applies_only_explicit_historical_overrides():
+    with issue_client(now="2026-08-01T09:00:00-07:00") as (client, store, root):
+        store.publish(
+            "2026-07-25", [topic("同一事件的早期报道", topic_id="topic-old")], [],
+            now=datetime.fromisoformat("2026-07-25T09:00:00-07:00"),
+        )
+        store.publish(
+            "2026-07-31", [topic("同一事件的新进展", topic_id="topic-new")], [],
+            now=datetime.fromisoformat("2026-07-31T09:00:00-07:00"),
+        )
+        # 标题完全一样也不自动合并；没有人工配置就保持独立。
+        store.publish(
+            "2026-07-30", [topic("同一事件的新进展", topic_id="topic-similar")], [],
+            now=datetime.fromisoformat("2026-07-30T09:00:00-07:00"),
+        )
+        Path(app.config["TOPIC_OVERRIDES_PATH"]).write_text(json.dumps({
+            "version": 1,
+            "overrides": {
+                "2026-07-25:topic-old": "topic-confirmed-event",
+                "2026-07-31:topic-new": "topic-confirmed-event",
+            },
+        }), encoding="utf-8")
+
+        response = client.get("/topic/topic-confirmed-event")
+        html = response.get_data(as_text=True)
+        unknown = client.get("/topic/topic-never-seen")
+
+    assert response.status_code == 200
+    assert html.index("2026.07.31") < html.index("2026.07.25")
+    assert "同一事件的新进展" in html and "同一事件的早期报道" in html
+    assert "2026.07.30" not in html
     assert unknown.status_code == 404
 
 

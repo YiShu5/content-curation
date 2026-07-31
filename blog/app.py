@@ -245,6 +245,10 @@ def _local_now():
     return datetime.now(ZoneInfo(app.config["BLOG_TIMEZONE"]))
 
 
+def _topic_overrides():
+    return judgment.load_topic_overrides(app.config["TOPIC_OVERRIDES_PATH"])
+
+
 def _stable_issue_url(issue_date):
     base = str(app.config.get("PUBLIC_BASE_URL") or "").rstrip("/")
     if base:
@@ -275,7 +279,9 @@ def _issue_view(issue, *, is_home, daily_error=""):
         except (DailyIssueCorrupt, DailyIssueConflict, ValueError) as exc:
             draft_available = False
             draft_message = str(exc)
-    issue_view = judgment.prepare_issue(issue, _issue_store().list_issues()) if issue else None
+    issue_view = judgment.prepare_issue(
+        issue, _issue_store().list_issues(), overrides=_topic_overrides()
+    ) if issue else None
     return {
         "issue": issue_view,
         "daily_error": daily_error,
@@ -521,7 +527,9 @@ def topic_timeline(topic_id):
     if not _re.fullmatch(r"[A-Za-z0-9._:-]{1,96}", str(topic_id or "")):
         abort(404)
     issues = _issue_store().list_issues()
-    timeline = judgment.build_topic_timeline(issues, topic_id)
+    timeline = judgment.build_topic_timeline(
+        issues, topic_id, overrides=_topic_overrides()
+    )
     if not timeline:
         abort(404)
     return render_template(

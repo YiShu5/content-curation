@@ -5,6 +5,9 @@ compatible view vocabulary without mutating or migrating historical files.
 """
 
 from copy import deepcopy
+import json
+from pathlib import Path
+import re
 
 _SOURCE_VERIFICATION_LABELS = {
     "readable": "已核验",
@@ -52,6 +55,55 @@ _SOURCE_TYPE_LABELS = {
     "社区讨论": "社区讨论",
 }
 
+_TOPIC_ID_PATTERN = re.compile(r"^topic-[A-Za-z0-9._:-]{1,90}$")
+_OVERRIDE_KEY_PATTERN = re.compile(
+    r"^\d{4}-\d{2}-\d{2}:(?:record:)?[A-Za-z0-9._:-]{1,128}$"
+)
+
+
+def historical_topic_key(issue_date, topic):
+    """Build a stable display-layer key without relying on list position."""
+    issue_date = str(issue_date or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", issue_date):
+        return ""
+    row = topic if isinstance(topic, dict) else {}
+    topic_id = str(row.get("topic_id") or "").strip()
+    if topic_id:
+        return f"{issue_date}:{topic_id}"
+    record_id = str(row.get("record_id") or "").strip()
+    if record_id:
+        return f"{issue_date}:record:{record_id}"
+    return ""
+
+
+def load_topic_overrides(path):
+    """Load only explicitly configured, structurally safe topic associations."""
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return {}
+    raw = payload.get("overrides")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        key: value
+        for key, value in raw.items()
+        if isinstance(key, str)
+        and isinstance(value, str)
+        and _OVERRIDE_KEY_PATTERN.fullmatch(key)
+        and _TOPIC_ID_PATTERN.fullmatch(value)
+    }
+
+
+def canonical_topic_id(issue_date, topic, overrides=None):
+    row = topic if isinstance(topic, dict) else {}
+    raw_topic_id = str(row.get("topic_id") or "").strip()
+    key = historical_topic_key(issue_date, row)
+    mapped = (overrides or {}).get(key) if key else ""
+    return mapped if _TOPIC_ID_PATTERN.fullmatch(str(mapped or "")) else raw_topic_id
+
 
 def _role_labels(values):
     if not isinstance(values, list):
@@ -92,8 +144,10 @@ def _topic_verification(topic, sources):
     return _TOPIC_VERIFICATION_LABELS.get(explicit, "未核验")
 
 
-def _topic_view(topic, issue_date):
+def _topic_view(topic, issue_date, overrides=None):
     row = deepcopy(topic) if isinstance(topic, dict) else {}
+    raw_topic_id = str(row.get("topic_id") or "").strip()
+    resolved_topic_id = canonical_topic_id(issue_date, row, overrides)
     sources = [_source_view(source) for source in row.get("sources") or []]
     readable_publishers = {
         str(source.get("publisher_key") or "").strip()
@@ -112,15 +166,17 @@ def _topic_view(topic, issue_date):
         "source_count": len(sources),
         "verified_source_count": len(readable_publishers),
         "verification_label": _topic_verification(row, sources),
+        "historical_topic_id": raw_topic_id,
+        "topic_id": resolved_topic_id,
     })
     return row
 
 
-def build_topic_timeline(issues, topic_id):
-    """Return updates for exactly the same persisted topic id.
+def build_topic_timeline(issues, topic_id, *, overrides=None):
+    """Return updates for the same persisted or explicitly overridden topic id.
 
-    Exact matching is deliberately conservative.  Titles are editorial text and
-    are not a safe event identifier, so similar titles are never auto-merged.
+    Titles are editorial text and are not a safe event identifier, so similar
+    titles are never auto-merged.
     """
     wanted = str(topic_id or "").strip()
     if not wanted:
@@ -130,9 +186,12 @@ def build_topic_timeline(issues, topic_id):
         if not isinstance(issue, dict):
             continue
         for topic in issue.get("topics") or []:
-            if not isinstance(topic, dict) or str(topic.get("topic_id") or "") != wanted:
+            if (
+                not isinstance(topic, dict)
+                or canonical_topic_id(issue.get("issue_date"), topic, overrides) != wanted
+            ):
                 continue
-            view = _topic_view(topic, issue.get("issue_date"))
+            view = _topic_view(topic, issue.get("issue_date"), overrides)
             result.append({
                 "topic_id": wanted,
                 "issue_date": str(issue.get("issue_date") or ""),
@@ -149,14 +208,18 @@ def build_topic_timeline(issues, topic_id):
     return sorted(result, key=lambda row: row["issue_date"], reverse=True)
 
 
-def prepare_issue(issue, issues=None):
+def prepare_issue(issue, issues=None, *, overrides=None):
     if not isinstance(issue, dict):
         return None
     row = deepcopy(issue)
     issue_date = str(row.get("issue_date") or "")
-    row["topics"] = [_topic_view(topic, issue_date) for topic in row.get("topics") or []]
+    row["topics"] = [
+        _topic_view(topic, issue_date, overrides) for topic in row.get("topics") or []
+    ]
     for topic in row["topics"]:
-        topic["timeline_count"] = len(build_topic_timeline(issues or [issue], topic.get("topic_id")))
+        topic["timeline_count"] = len(build_topic_timeline(
+            issues or [issue], topic.get("topic_id"), overrides=overrides
+        ))
 
     original_source_ids = {
         str(source.get("canonical_url") or source.get("source_id") or "").strip()
