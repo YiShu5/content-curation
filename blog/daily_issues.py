@@ -44,9 +44,25 @@ DAILY_TEXT_LIMITS = {
     "source_time_max": 64,
 }
 
-AFFECTED_ROLES = ("AI 产品", "创业", "技术", "内容", "政策", "安全")
-TOPIC_VERIFICATION_STATUSES = ("已核验", "多方报道", "有争议", "待观察", "未核验")
-SOURCE_TYPES = ("一手来源", "官方信息", "权威媒体", "行业媒体", "社区讨论")
+AFFECTED_ROLE_CODES = (
+    "ai_product", "founder", "engineering", "content", "policy", "security",
+)
+TOPIC_VERIFICATION_STATUS_CODES = (
+    "verified", "multi_source", "disputed", "watching", "unverified",
+)
+SOURCE_TYPE_CODES = (
+    "primary", "official", "authoritative_media", "industry_media", "community",
+)
+
+# Backward-compatible import names now expose the persisted protocol codes.
+AFFECTED_ROLES = AFFECTED_ROLE_CODES
+TOPIC_VERIFICATION_STATUSES = TOPIC_VERIFICATION_STATUS_CODES
+SOURCE_TYPES = SOURCE_TYPE_CODES
+
+_LEGACY_AFFECTED_ROLE_LABELS = {"AI 产品", "创业", "技术", "内容", "政策", "安全"}
+_LEGACY_TOPIC_VERIFICATION_LABELS = {"已核验", "多方报道", "有争议", "待观察", "未核验"}
+_LEGACY_SOURCE_TYPE_LABELS = {"一手来源", "官方信息", "权威媒体", "行业媒体", "社区讨论"}
+_ENUM_CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
 _STORE_LOCK = threading.RLock()
@@ -183,7 +199,7 @@ class DailyIssueStore:
                 finally:
                     fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
-    def _validated_sources(self, sources):
+    def _validated_sources(self, sources, *, compatible_snapshot=False):
         if not isinstance(sources, list):
             raise DailyIssueValidationError("信源必须为列表")
         result = []
@@ -210,7 +226,15 @@ class DailyIssueStore:
                 if field in {"intake_at", "reviewed_at"} and len(value) > DAILY_TEXT_LIMITS["source_time_max"]:
                     raise DailyIssueValidationError("信源时间超出长度限制")
                 if field == "source_type" and value not in SOURCE_TYPES:
-                    raise DailyIssueValidationError("信源类型不受支持")
+                    compatible_value = (
+                        compatible_snapshot
+                        and (
+                            value in _LEGACY_SOURCE_TYPE_LABELS
+                            or _ENUM_CODE_PATTERN.fullmatch(value)
+                        )
+                    )
+                    if not compatible_value:
+                        raise DailyIssueValidationError("信源类型不受支持")
                 clean[field] = value
             required_fields = (
                 "source_id",
@@ -237,7 +261,9 @@ class DailyIssueStore:
             result.append(clean)
         return result
 
-    def _validated_topics(self, topics, *, is_attention=False):
+    def _validated_topics(
+        self, topics, *, is_attention=False, compatible_snapshot=False
+    ):
         result = []
         for raw in topics:
             if not isinstance(raw, dict):
@@ -307,9 +333,18 @@ class DailyIssueStore:
                     raise DailyIssueValidationError("受影响角色必须为列表")
                 normalized_roles = []
                 for role in affected_roles:
-                    if not isinstance(role, str) or role.strip() not in AFFECTED_ROLES:
+                    if not isinstance(role, str):
                         raise DailyIssueValidationError("受影响角色不受支持")
                     role = role.strip()
+                    compatible_role = (
+                        compatible_snapshot
+                        and (
+                            role in _LEGACY_AFFECTED_ROLE_LABELS
+                            or _ENUM_CODE_PATTERN.fullmatch(role)
+                        )
+                    )
+                    if role not in AFFECTED_ROLES and not compatible_role:
+                        raise DailyIssueValidationError("受影响角色不受支持")
                     if role not in normalized_roles:
                         normalized_roles.append(role)
                 if normalized_roles:
@@ -317,20 +352,30 @@ class DailyIssueStore:
             verification_status = str(raw.get("verification_status") or "").strip()
             if verification_status:
                 if verification_status not in TOPIC_VERIFICATION_STATUSES:
-                    raise DailyIssueValidationError("主题核验状态不受支持")
+                    compatible_status = (
+                        compatible_snapshot
+                        and (
+                            verification_status in _LEGACY_TOPIC_VERIFICATION_LABELS
+                            or _ENUM_CODE_PATTERN.fullmatch(verification_status)
+                        )
+                    )
+                    if not compatible_status:
+                        raise DailyIssueValidationError("主题核验状态不受支持")
                 clean["verification_status"] = verification_status
             if is_attention:
                 clean["attention_status"] = raw.get("attention_status")
-            clean["sources"] = self._validated_sources(raw.get("sources", []))
+            clean["sources"] = self._validated_sources(
+                raw.get("sources", []), compatible_snapshot=compatible_snapshot
+            )
             readable_publishers = {
                 str(source.get("publisher_key") or "").strip()
                 for source in clean["sources"]
                 if source.get("verification_status") == "readable"
                 and str(source.get("publisher_key") or "").strip()
             }
-            if clean.get("verification_status") == "已核验" and not readable_publishers:
+            if clean.get("verification_status") in {"verified", "已核验"} and not readable_publishers:
                 raise DailyIssueValidationError("已核验主题必须至少有一个已读取信源")
-            if clean.get("verification_status") == "多方报道" and len(readable_publishers) < 2:
+            if clean.get("verification_status") in {"multi_source", "多方报道"} and len(readable_publishers) < 2:
                 raise DailyIssueValidationError("多方报道主题必须至少有两个已读取独立信源")
             clean["independent_source_count"] = len({
                 str(source.get("publisher_key") or "").strip()
@@ -347,14 +392,21 @@ class DailyIssueStore:
         *,
         previous_topics=None,
         require_trusted_evidence=True,
+        compatible_snapshot=False,
     ):
         if not isinstance(topics, list) or not 1 <= len(topics) <= 3:
             raise DailyIssueValidationError("今日主题必须为 1 至 3 个")
         if not isinstance(attention, list) or len(attention) > 3:
             raise DailyIssueValidationError("关注中主题必须为 0 至 3 个")
 
-        validated_topics = self._validated_topics(topics)
-        validated_attention = self._validated_topics(attention, is_attention=True)
+        validated_topics = self._validated_topics(
+            topics, compatible_snapshot=compatible_snapshot
+        )
+        validated_attention = self._validated_topics(
+            attention,
+            is_attention=True,
+            compatible_snapshot=compatible_snapshot,
+        )
         if any(
             row.get("attention_status") not in {"rising", "watch", "stable"}
             for row in validated_attention
@@ -481,6 +533,7 @@ class DailyIssueStore:
             payload["topics"],
             payload["attention"],
             require_trusted_evidence=False,
+            compatible_snapshot=True,
         )
         if topics != payload["topics"] or attention != payload["attention"]:
             raise DailyIssueValidationError("期刊内容结构无效")

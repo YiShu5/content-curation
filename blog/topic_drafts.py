@@ -91,7 +91,7 @@ def normalize_source_item(item, verification_status="unchecked"):
     if source_type in SOURCE_TYPES:
         result["source_type"] = source_type
     elif result["is_primary"]:
-        result["source_type"] = "一手来源"
+        result["source_type"] = "primary"
     if intake_at:
         result["intake_at"] = intake_at[:DAILY_TEXT_LIMITS["source_time_max"]]
     if reviewed_at:
@@ -309,9 +309,9 @@ def normalize_editor_topic(raw, clusters, rank):
     if affected_roles:
         topic["affected_roles"] = list(dict.fromkeys(affected_roles))
     verification_status = _clean_text(raw.get("verification_status"))
-    # “已核验 / 多方报道”由持久层依据已读独立信源数计算；模型只可标注
+    # verified / multi_source 由持久层依据已读独立信源数约束；模型只可标注
     # 争议、待观察或未核验，不能靠自述抬高证据等级。
-    if verification_status in {"有争议", "待观察", "未核验"}:
+    if verification_status in {"disputed", "watching", "unverified"}:
         topic["verification_status"] = verification_status
     return _legacy_aliases(topic, primary_source)
 

@@ -6,33 +6,74 @@ compatible view vocabulary without mutating or migrating historical files.
 
 from copy import deepcopy
 
-from daily_issues import AFFECTED_ROLES, SOURCE_TYPES, TOPIC_VERIFICATION_STATUSES
-
 _SOURCE_VERIFICATION_LABELS = {
     "readable": "已核验",
     "unchecked": "未核验",
     "unavailable": "来源暂不可访问",
 }
 
+_AFFECTED_ROLE_LABELS = {
+    "ai_product": "AI 产品",
+    "founder": "创业",
+    "engineering": "技术",
+    "content": "内容",
+    "policy": "政策",
+    "security": "安全",
+    # Published snapshots from the short-lived label protocol remain readable.
+    "AI 产品": "AI 产品",
+    "创业": "创业",
+    "技术": "技术",
+    "内容": "内容",
+    "政策": "政策",
+    "安全": "安全",
+}
+_TOPIC_VERIFICATION_LABELS = {
+    "verified": "已核验",
+    "multi_source": "多方报道",
+    "disputed": "有争议",
+    "watching": "待观察",
+    "unverified": "未核验",
+    "已核验": "已核验",
+    "多方报道": "多方报道",
+    "有争议": "有争议",
+    "待观察": "待观察",
+    "未核验": "未核验",
+}
+_SOURCE_TYPE_LABELS = {
+    "primary": "一手来源",
+    "official": "官方信息",
+    "authoritative_media": "权威媒体",
+    "industry_media": "行业媒体",
+    "community": "社区讨论",
+    "一手来源": "一手来源",
+    "官方信息": "官方信息",
+    "权威媒体": "权威媒体",
+    "行业媒体": "行业媒体",
+    "社区讨论": "社区讨论",
+}
 
-def _clean_list(values, allowed):
+
+def _role_labels(values):
     if not isinstance(values, list):
         return []
     seen = set()
     result = []
     for value in values:
         value = str(value or "").strip()
-        if value in allowed and value not in seen:
-            result.append(value)
-            seen.add(value)
+        if not value:
+            continue
+        label = _AFFECTED_ROLE_LABELS.get(value, "其他角色")
+        if label not in seen:
+            result.append(label)
+            seen.add(label)
     return result
 
 
 def _source_view(source):
     row = deepcopy(source) if isinstance(source, dict) else {}
     explicit_type = str(row.get("source_type") or "").strip()
-    if explicit_type in SOURCE_TYPES:
-        source_type = explicit_type
+    if explicit_type:
+        source_type = _SOURCE_TYPE_LABELS.get(explicit_type, "来源类型未知")
     elif row.get("is_primary") is True:
         source_type = "一手来源"
     else:
@@ -48,19 +89,7 @@ def _source_view(source):
 
 def _topic_verification(topic, sources):
     explicit = str(topic.get("verification_status") or "").strip()
-    if explicit in TOPIC_VERIFICATION_STATUSES:
-        return explicit
-    readable_publishers = {
-        str(source.get("publisher_key") or "").strip()
-        for source in sources
-        if source.get("verification_status") == "readable"
-        and str(source.get("publisher_key") or "").strip()
-    }
-    if len(readable_publishers) >= 2:
-        return "多方报道"
-    if len(readable_publishers) == 1:
-        return "已核验"
-    return "未核验"
+    return _TOPIC_VERIFICATION_LABELS.get(explicit, "未核验")
 
 
 def _topic_view(topic, issue_date):
@@ -77,7 +106,7 @@ def _topic_view(topic, issue_date):
         "update_date": str(issue_date or ""),
         "new_information": str(row.get("what_happened") or ""),
         "importance_reason": str(row.get("why_ranked") or ""),
-        "affected_roles": _clean_list(row.get("affected_roles"), AFFECTED_ROLES),
+        "affected_roles": _role_labels(row.get("affected_roles")),
         "uncertainties": str(row.get("missing_angle") or ""),
         "sources": sources,
         "source_count": len(sources),

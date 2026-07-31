@@ -58,9 +58,11 @@ def test_old_issue_fields_map_to_judgment_language_without_mutation():
     assert issue == before
 
 
-def test_verification_rollup_is_conservative_and_counts_unique_publishers():
+def test_missing_topic_status_is_not_inferred_from_historical_sources():
     one = _issue(sources=[_source("one", "Official")])
-    assert judgment.prepare_issue(one, [one])["topics"][0]["verification_label"] == "已核验"
+    topic = judgment.prepare_issue(one, [one])["topics"][0]
+    assert topic["verification_label"] == "未核验"
+    assert topic["verified_source_count"] == 1
 
     multi = _issue(sources=[
         _source("one", "Official"),
@@ -68,30 +70,44 @@ def test_verification_rollup_is_conservative_and_counts_unique_publishers():
         _source("three", "Media"),
     ])
     topic = judgment.prepare_issue(multi, [multi])["topics"][0]
-    assert topic["verification_label"] == "多方报道"
+    assert topic["verification_label"] == "未核验"
     assert topic["verified_source_count"] == 2
 
     unchecked = _issue(sources=[_source("one", "Community", "unchecked")])
     assert judgment.prepare_issue(unchecked, [unchecked])["topics"][0]["verification_label"] == "未核验"
 
 
-def test_explicit_status_and_source_metadata_are_allowlisted_not_invented():
+def test_internal_enum_codes_map_to_chinese_labels_without_mutating_snapshot():
     issue = _issue(sources=[_source(
         "one", "Official", is_primary=True, author="研究团队",
-        source_type="官方信息", intake_at="2026-07-31T08:10:00+08:00",
+        source_type="official", intake_at="2026-07-31T08:10:00+08:00",
         reviewed_at="2026-07-31T08:20:00+08:00",
     )])
-    issue["topics"][0]["verification_status"] = "有争议"
-    issue["topics"][0]["affected_roles"] = ["AI 产品", "无效角色", "技术"]
+    issue["topics"][0]["verification_status"] = "disputed"
+    issue["topics"][0]["affected_roles"] = [
+        "ai_product", "unknown_role", "engineering", "ai_product"
+    ]
+    before = deepcopy(issue)
     topic = judgment.prepare_issue(issue, [issue])["topics"][0]
 
     assert topic["verification_label"] == "有争议"
-    assert topic["affected_roles"] == ["AI 产品", "技术"]
+    assert topic["affected_roles"] == ["AI 产品", "其他角色", "技术"]
     assert topic["sources"][0]["source_type_label"] == "官方信息"
     assert topic["sources"][0]["author"] == "研究团队"
+    assert issue == before
 
-    unknown = _issue(sources=[_source("two", "Unknown")])
-    assert judgment.prepare_issue(unknown, [unknown])["topics"][0]["sources"][0]["source_type_label"] == ""
+
+def test_unknown_enum_codes_use_conservative_labels_and_never_crash():
+    issue = _issue(sources=[_source(
+        "two", "Unknown", source_type="future_source_type"
+    )])
+    issue["topics"][0]["verification_status"] = "future_status"
+    issue["topics"][0]["affected_roles"] = ["future_role"]
+    topic = judgment.prepare_issue(issue, [issue])["topics"][0]
+
+    assert topic["verification_label"] == "未核验"
+    assert topic["affected_roles"] == ["其他角色"]
+    assert topic["sources"][0]["source_type_label"] == "来源类型未知"
 
 
 def test_issue_metrics_use_only_real_snapshot_values():

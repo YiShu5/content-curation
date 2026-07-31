@@ -990,11 +990,11 @@ def test_judgment_optional_fields_round_trip_without_changing_legacy_shape():
     with TemporaryDirectory() as tmp:
         store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
         row = topic()
-        row["affected_roles"] = ["AI 产品", "技术"]
-        row["verification_status"] = "有争议"
+        row["affected_roles"] = ["ai_product", "engineering"]
+        row["verification_status"] = "disputed"
         row["sources"][0].update({
             "author": "研究团队",
-            "source_type": "官方信息",
+            "source_type": "official",
             "intake_at": "2026-07-11T08:10:00+08:00",
             "reviewed_at": "2026-07-11T08:20:00+08:00",
         })
@@ -1004,9 +1004,9 @@ def test_judgment_optional_fields_round_trip_without_changing_legacy_shape():
         )
         loaded = store.get("2026-07-11")
         assert loaded == issue
-        assert loaded["topics"][0]["affected_roles"] == ["AI 产品", "技术"]
-        assert loaded["topics"][0]["verification_status"] == "有争议"
-        assert loaded["topics"][0]["sources"][0]["source_type"] == "官方信息"
+        assert loaded["topics"][0]["affected_roles"] == ["ai_product", "engineering"]
+        assert loaded["topics"][0]["verification_status"] == "disputed"
+        assert loaded["topics"][0]["sources"][0]["source_type"] == "official"
 
         legacy = topic(topic_id="legacy", rank=1)
         preview = store.preview(
@@ -1018,12 +1018,31 @@ def test_judgment_optional_fields_round_trip_without_changing_legacy_shape():
         assert "source_type" not in preview["topics"][0]["sources"][0]
 
 
+def test_legacy_and_unknown_enum_codes_load_without_rewriting_snapshot():
+    with TemporaryDirectory() as tmp:
+        store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+        now = datetime.fromisoformat("2026-07-11T09:00:00+08:00")
+        store.publish("2026-07-11", [topic()], [], now=now)
+        path = Path(tmp) / "2026-07-11.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["topics"][0]["affected_roles"] = ["AI 产品", "future_role"]
+        payload["topics"][0]["verification_status"] = "future_status"
+        payload["topics"][0]["sources"][0]["source_type"] = "future_source_type"
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        before = path.read_bytes()
+
+        loaded = store.get("2026-07-11", fallback_revision=False)
+
+        assert loaded == payload
+        assert path.read_bytes() == before
+
+
 def test_topic_verification_claim_cannot_exceed_readable_evidence():
     with TemporaryDirectory() as tmp:
         store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
         now = datetime.fromisoformat("2026-07-11T09:00:00+08:00")
         overstated = topic()
-        overstated["verification_status"] = "多方报道"
+        overstated["verification_status"] = "multi_source"
         try:
             store.publish("2026-07-11", [overstated], [], now=now)
         except DailyIssueValidationError:
@@ -1032,7 +1051,7 @@ def test_topic_verification_claim_cannot_exceed_readable_evidence():
             raise AssertionError("single source must not be labeled as multi-source reporting")
 
         unchecked = topic()
-        unchecked["verification_status"] = "已核验"
+        unchecked["verification_status"] = "verified"
         unchecked["sources"][0]["verification_status"] = "unchecked"
         try:
             store.publish("2026-07-11", [unchecked], [], now=now)
@@ -1077,5 +1096,6 @@ if __name__ == "__main__":
     test_snapshot_optional_field_must_match_cleaned_value_or_be_absent()
     test_share_text_leads_with_main_line_only_when_present()
     test_judgment_optional_fields_round_trip_without_changing_legacy_shape()
+    test_legacy_and_unknown_enum_codes_load_without_rewriting_snapshot()
     test_topic_verification_claim_cannot_exceed_readable_evidence()
     print("全部通过 ✅")

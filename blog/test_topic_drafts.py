@@ -267,8 +267,8 @@ def test_editor_topic_keeps_only_supported_affected_roles_and_status():
         [{"member_indices": [1]}],
     )
     raw = editor_topic(1, "Only")
-    raw["affected_roles"] = ["AI 产品", "技术", "无效角色", "AI 产品"]
-    raw["verification_status"] = "待观察"
+    raw["affected_roles"] = ["ai_product", "engineering", "无效角色", "ai_product"]
+    raw["verification_status"] = "watching"
     draft = build_daily_draft(
         clusters,
         {"topics": [raw]},
@@ -277,8 +277,8 @@ def test_editor_topic_keeps_only_supported_affected_roles_and_status():
         window_hours=48,
     )
     selected = draft["topics"][0]
-    assert selected["affected_roles"] == ["AI 产品", "技术"]
-    assert selected["verification_status"] == "待观察"
+    assert selected["affected_roles"] == ["ai_product", "engineering"]
+    assert selected["verification_status"] == "watching"
 
     raw["affected_roles"] = ["无效角色"]
     raw["verification_status"] = "模型自信"
@@ -288,6 +288,25 @@ def test_editor_topic_keeps_only_supported_affected_roles_and_status():
     )["topics"][0]
     assert "affected_roles" not in selected
     assert "verification_status" not in selected
+
+
+def test_new_sources_store_internal_source_type_codes_only():
+    official = normalize_source_item(item(
+        "Official", "https://official.test/release", "Official",
+        source_type="official",
+    ))
+    primary = normalize_source_item(item(
+        "Primary", "https://primary.test/release", "Primary",
+        is_primary=True,
+    ))
+    legacy_label = normalize_source_item(item(
+        "Legacy", "https://legacy.test/release", "Legacy",
+        source_type="官方信息",
+    ))
+
+    assert official["source_type"] == "official"
+    assert primary["source_type"] == "primary"
+    assert "source_type" not in legacy_label
 
 
 if __name__ == "__main__":
@@ -303,4 +322,5 @@ if __name__ == "__main__":
     test_main_line_is_cleaned_truncated_and_defaults_empty()
     test_explicit_zero_limits_select_nothing()
     test_editor_topic_keeps_only_supported_affected_roles_and_status()
+    test_new_sources_store_internal_source_type_codes_only()
     print("\n全部通过 ✅")

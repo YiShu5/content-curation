@@ -1023,6 +1023,14 @@ def test_atomic_signal_cache_write_rolls_back_and_cleans_temp_file():
     print("✓ 原子写入失败时保留旧缓存并清理临时文件")
 
 
+def test_editor_prompt_uses_stable_internal_enum_codes():
+    prompt = ts._EDITOR_PROMPT
+    assert "ai_product/founder/engineering/content/policy/security" in prompt
+    assert "disputed/watching/unverified" in prompt
+    assert '"affected_roles":["ai_product","engineering"]' in prompt
+    assert '"verification_status":"watching"' in prompt
+
+
 if __name__ == "__main__":
     test_probe()
     test_suggest_video_selects_complement()
@@ -1053,4 +1061,5 @@ if __name__ == "__main__":
     test_read_signal_cache_marks_malformed_breaking_field_invalid()
     test_read_signal_cache_marks_malformed_daily_draft_invalid()
     test_atomic_signal_cache_write_rolls_back_and_cleans_temp_file()
+    test_editor_prompt_uses_stable_internal_enum_codes()
     print("\n全部通过 ✅")
