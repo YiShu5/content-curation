@@ -220,6 +220,28 @@ def test_override_keys_use_date_and_stable_record_identifier_not_list_index():
     assert judgment.historical_topic_key("2026-07-31", {}) == ""
 
 
+def test_same_date_override_collision_is_ignored_conservatively():
+    issue = _issue("2026-07-31", "topic-one")
+    second = deepcopy(issue["topics"][0])
+    second["topic_id"] = "topic-two"
+    second["rank"] = 2
+    issue["topics"].append(second)
+    before = deepcopy(issue)
+    overrides = {
+        "2026-07-31:topic-one": "topic-colliding-event",
+        "2026-07-31:topic-two": "topic-colliding-event",
+    }
+
+    view = judgment.prepare_issue(issue, [issue], overrides=overrides)
+
+    assert [topic["topic_id"] for topic in view["topics"]] == ["topic-one", "topic-two"]
+    assert view["judgment_metrics"]["associated_topic_count"] == 2
+    assert judgment.build_topic_timeline(
+        [issue], "topic-colliding-event", overrides=overrides
+    ) == []
+    assert issue == before
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:

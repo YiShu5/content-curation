@@ -109,6 +109,37 @@ def canonical_topic_id(issue_date, topic, overrides=None):
     return mapped if _TOPIC_ID_PATTERN.fullmatch(str(mapped or "")) else raw_topic_id
 
 
+def without_same_date_override_collisions(issues, overrides=None):
+    """Drop only mappings that would collapse two cards in one issue."""
+    safe = {
+        key: value
+        for key, value in (overrides or {}).items()
+        if isinstance(key, str)
+        and isinstance(value, str)
+        and _OVERRIDE_KEY_PATTERN.fullmatch(key)
+        and _TOPIC_ID_PATTERN.fullmatch(value)
+    }
+    conflicts = set()
+    for issue in issues or []:
+        if not isinstance(issue, dict):
+            continue
+        issue_date = issue.get("issue_date")
+        grouped = {}
+        for topic in issue.get("topics") or []:
+            if not isinstance(topic, dict):
+                continue
+            raw_topic_id = _text_value(topic.get("topic_id"))
+            if not raw_topic_id:
+                continue
+            key = historical_topic_key(issue_date, topic)
+            mapped = safe.get(key, "")
+            grouped.setdefault(mapped or raw_topic_id, []).append((key, bool(mapped)))
+        for rows in grouped.values():
+            if len(rows) > 1:
+                conflicts.update(key for key, is_mapped in rows if is_mapped)
+    return {key: value for key, value in safe.items() if key not in conflicts}
+
+
 def _role_labels(values):
     if not isinstance(values, list):
         return []
@@ -207,11 +238,13 @@ def build_topic_timeline(issues, topic_id, *, overrides=None):
     Titles are editorial text and are not a safe event identifier, so similar
     titles are never auto-merged.
     """
+    issues = list(issues or [])
+    overrides = without_same_date_override_collisions(issues, overrides)
     wanted = str(topic_id or "").strip()
     if not wanted:
         return []
     result = []
-    for issue in issues or []:
+    for issue in issues:
         if not isinstance(issue, dict):
             continue
         for topic in issue.get("topics") or []:
@@ -242,12 +275,14 @@ def prepare_issue(issue, issues=None, *, overrides=None):
         return None
     row = deepcopy(issue)
     issue_date = str(row.get("issue_date") or "")
+    history = list(issues or [issue])
+    overrides = without_same_date_override_collisions(history, overrides)
     row["topics"] = [
         _topic_view(topic, issue_date, overrides) for topic in row.get("topics") or []
     ]
     for topic in row["topics"]:
         topic["timeline_count"] = len(build_topic_timeline(
-            issues or [issue], topic.get("topic_id"), overrides=overrides
+            history, topic.get("topic_id"), overrides=overrides
         ))
 
     original_source_ids = {
