@@ -1,33 +1,76 @@
+{% set change_text = topic.new_information | default(topic.what_happened, true) %}
+{% set impact_text = topic.importance_reason | default(topic.why_ranked, true) %}
+{% set unknown_text = topic.uncertainties | default(topic.missing_angle, true) %}
+{% set verification = topic.verification_label | default('', true) %}
 <article class="daily-topic daily-topic-rank-{{ topic.rank }}" aria-labelledby="topic-{{ topic.topic_id }}">
   <div class="daily-topic-meta">
     <span class="daily-rank">{{ topic.rank }}</span>
-    {# 徽标只统计已核验(readable)的独立信源，未核验的来源不参与背书 #}
-    {% set verified_publishers = topic.sources | default([]) | selectattr('verification_status', 'equalto', 'readable') | map(attribute='publisher_key') | unique | list %}
-    {% if verified_publishers | length >= 2 %}
-      <span class="daily-source-count">{{ verified_publishers | length }} 个独立信源已核验</span>
-    {% elif topic.sources %}
-      <span class="daily-source-count">{{ topic.sources[0].publisher }}</span>
+    {% if verification %}
+      <span class="daily-verification daily-verification-{{ 'verified' if verification in ['已核验', '多方报道'] else 'watch' }}">{{ verification }}</span>
+    {% else %}
+      {% set verified_publishers = topic.sources | default([]) | selectattr('verification_status', 'equalto', 'readable') | map(attribute='publisher_key') | unique | list %}
+      {% if verified_publishers | length >= 2 %}<span class="daily-verification daily-verification-verified">多方报道</span>
+      {% elif verified_publishers | length == 1 %}<span class="daily-verification daily-verification-verified">已核验</span>
+      {% else %}<span class="daily-verification daily-verification-watch">未核验</span>{% endif %}
     {% endif %}
     {% if topic.category %}<span>{{ topic.category }}</span>{% endif %}
   </div>
+
   <h2 id="topic-{{ topic.topic_id }}">{{ topic.title }}</h2>
-  <p class="daily-what">{{ topic.what_happened }}</p>
-  {% if topic.rank == 1 and topic.discussion_focus %}
-  <div class="daily-focus" aria-label="大家主要在讨论">
-    <strong>大家主要在讨论</strong>
-    <ul>{% for focus in topic.discussion_focus[:5] %}<li>{{ focus }}</li>{% endfor %}</ul>
-    {% if topic.missing_angle %}<p class="daily-missing"><span>还没人说清的是</span>{{ topic.missing_angle }}</p>{% endif %}
+
+  <div class="daily-judgment daily-change">
+    <strong>变化</strong>
+    <p>{{ change_text }}</p>
+  </div>
+
+  <div class="daily-judgment daily-impact">
+    <strong>这对你意味着什么</strong>
+    <p>{{ impact_text }}</p>
+  </div>
+
+  {% if topic.affected_roles %}
+  <div class="daily-roles" aria-label="受影响角色">
+    <strong>受影响</strong>
+    {% for role in topic.affected_roles %}<span>{{ role }}</span>{% endfor %}
   </div>
   {% endif %}
-  <p class="daily-why"><span>为什么上榜</span>{{ topic.why_ranked }}</p>
+
+  {% if topic.discussion_focus %}
+  <details class="daily-debate"{% if topic.rank == 1 %} open{% endif %}>
+    <summary>争议 · {{ topic.discussion_focus|length }} 个讨论点</summary>
+    <ul>{% for focus in topic.discussion_focus[:5 if topic.rank == 1 else 2] %}<li>{{ focus }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+
+  {% if unknown_text %}
+  <p class="daily-unknown"><span>未知</span>{{ unknown_text }}</p>
+  {% endif %}
+
   {% if topic.sources %}
   <details class="daily-evidence">
-    <summary>查看依据</summary>
+    <summary>依据 · {{ topic.sources|length }} 条来源</summary>
     <ul>
       {% for source in topic.sources %}
-      <li>{% if source.verification_status == 'unavailable' %}<span>{{ source.publisher }} · {{ source.title }}（来源暂不可访问）</span>{% else %}<a href="{{ source.canonical_url }}" target="_blank" rel="noopener">{{ source.publisher }} · {{ source.title }}</a>{% if source.verification_status != 'readable' %}<span class="daily-source-unverified">（未核验）</span>{% endif %}{% endif %}</li>
+      <li>
+        {% if source.verification_status == 'unavailable' %}
+        <span>{{ source.publisher }} · {{ source.title }}</span>
+        {% else %}
+        <a href="{{ source.canonical_url }}" target="_blank" rel="noopener noreferrer">{{ source.publisher }} · {{ source.title }}</a>
+        {% endif %}
+        <small>
+          {% if source.source_type_label %}<em>{{ source.source_type_label }}</em>{% elif source.is_primary %}<em>一手来源</em>{% endif %}
+          {% if source.verification_label %}<em>{{ source.verification_label }}</em>{% elif source.verification_status == 'readable' %}<em>已核验</em>{% elif source.verification_status == 'unavailable' %}<em>来源暂不可访问</em>{% else %}<em>未核验</em>{% endif %}
+          {% if source.author %}<em>{{ source.author }}</em>{% endif %}
+          {% if source.published_at %}<time datetime="{{ source.published_at }}">发布 {{ source.published_at[:10] }}</time>{% endif %}
+          {% if source.reviewed_at %}<time datetime="{{ source.reviewed_at }}">复核 {{ source.reviewed_at[:16]|replace('T', ' ') }}</time>{% endif %}
+        </small>
+      </li>
       {% endfor %}
     </ul>
   </details>
   {% endif %}
+
+  <a class="daily-timeline-link" href="{{ url_for('topic_timeline', topic_id=topic.topic_id) }}">
+    查看话题时间线{% if topic.timeline_count %} · {{ topic.timeline_count }} 次更新{% endif %} →
+  </a>
 </article>

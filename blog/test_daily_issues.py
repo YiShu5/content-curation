@@ -986,6 +986,62 @@ def test_share_text_leads_with_main_line_only_when_present():
     assert "今日主线" not in without
 
 
+def test_judgment_optional_fields_round_trip_without_changing_legacy_shape():
+    with TemporaryDirectory() as tmp:
+        store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+        row = topic()
+        row["affected_roles"] = ["AI 产品", "技术"]
+        row["verification_status"] = "有争议"
+        row["sources"][0].update({
+            "author": "研究团队",
+            "source_type": "官方信息",
+            "intake_at": "2026-07-11T08:10:00+08:00",
+            "reviewed_at": "2026-07-11T08:20:00+08:00",
+        })
+        issue = store.publish(
+            "2026-07-11", [row], [],
+            now=datetime.fromisoformat("2026-07-11T09:00:00+08:00"),
+        )
+        loaded = store.get("2026-07-11")
+        assert loaded == issue
+        assert loaded["topics"][0]["affected_roles"] == ["AI 产品", "技术"]
+        assert loaded["topics"][0]["verification_status"] == "有争议"
+        assert loaded["topics"][0]["sources"][0]["source_type"] == "官方信息"
+
+        legacy = topic(topic_id="legacy", rank=1)
+        preview = store.preview(
+            "2026-07-12", [legacy], [],
+            now=datetime.fromisoformat("2026-07-12T09:00:00+08:00"),
+        )
+        assert "affected_roles" not in preview["topics"][0]
+        assert "verification_status" not in preview["topics"][0]
+        assert "source_type" not in preview["topics"][0]["sources"][0]
+
+
+def test_topic_verification_claim_cannot_exceed_readable_evidence():
+    with TemporaryDirectory() as tmp:
+        store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+        now = datetime.fromisoformat("2026-07-11T09:00:00+08:00")
+        overstated = topic()
+        overstated["verification_status"] = "多方报道"
+        try:
+            store.publish("2026-07-11", [overstated], [], now=now)
+        except DailyIssueValidationError:
+            pass
+        else:
+            raise AssertionError("single source must not be labeled as multi-source reporting")
+
+        unchecked = topic()
+        unchecked["verification_status"] = "已核验"
+        unchecked["sources"][0]["verification_status"] = "unchecked"
+        try:
+            store.publish("2026-07-11", [unchecked], [], now=now)
+        except DailyIssueValidationError:
+            pass
+        else:
+            raise AssertionError("unchecked source must not be labeled verified")
+
+
 if __name__ == "__main__":
     test_publish_latest_and_revise_keep_number_and_archive_old_revision()
     test_revision_conflict_does_not_overwrite_current_issue()
@@ -1020,4 +1076,6 @@ if __name__ == "__main__":
     test_issue_level_fields_reject_overlength_and_non_text()
     test_snapshot_optional_field_must_match_cleaned_value_or_be_absent()
     test_share_text_leads_with_main_line_only_when_present()
+    test_judgment_optional_fields_round_trip_without_changing_legacy_shape()
+    test_topic_verification_claim_cannot_exceed_readable_evidence()
     print("全部通过 ✅")

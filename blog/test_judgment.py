@@ -1,0 +1,124 @@
+"""Executable tests for the public information-judgment presentation model."""
+
+from copy import deepcopy
+
+import judgment
+
+
+def _source(source_id, publisher, status="readable", **extra):
+    row = {
+        "source_id": source_id,
+        "title": f"{publisher} 原文",
+        "url": f"https://{publisher.lower()}.example/{source_id}",
+        "canonical_url": f"https://{publisher.lower()}.example/{source_id}",
+        "publisher": publisher,
+        "publisher_key": publisher.lower(),
+        "published_at": "2026-07-31T08:00:00+08:00",
+        "is_primary": False,
+        "verification_status": status,
+    }
+    row.update(extra)
+    return row
+
+
+def _issue(issue_date="2026-07-31", topic_id="topic-one", sources=None):
+    return {
+        "issue_date": issue_date,
+        "issue_number": 14,
+        "revision": 2,
+        "published_at": f"{issue_date}T08:35:00+08:00",
+        "revised_at": f"{issue_date}T09:20:00+08:00",
+        "topics": [{
+            "topic_id": topic_id,
+            "rank": 1,
+            "category": "模型发布",
+            "title": "模型能力边界发生变化",
+            "what_happened": "官方发布了新的能力说明。",
+            "discussion_focus": ["能力是否兑现", "成本是否下降"],
+            "why_ranked": "它会改变近期模型选择。",
+            "missing_angle": "真实生产负载仍缺样本",
+            "sources": sources or [_source("one", "Official")],
+        }],
+        "attention": [],
+    }
+
+
+def test_old_issue_fields_map_to_judgment_language_without_mutation():
+    issue = _issue()
+    before = deepcopy(issue)
+    view = judgment.prepare_issue(issue, [issue])
+    topic = view["topics"][0]
+
+    assert topic["topic_title"] == topic["title"]
+    assert topic["update_date"] == "2026-07-31"
+    assert topic["new_information"] == "官方发布了新的能力说明。"
+    assert topic["importance_reason"] == "它会改变近期模型选择。"
+    assert topic["uncertainties"] == "真实生产负载仍缺样本"
+    assert topic["affected_roles"] == []
+    assert issue == before
+
+
+def test_verification_rollup_is_conservative_and_counts_unique_publishers():
+    one = _issue(sources=[_source("one", "Official")])
+    assert judgment.prepare_issue(one, [one])["topics"][0]["verification_label"] == "已核验"
+
+    multi = _issue(sources=[
+        _source("one", "Official"),
+        _source("two", "Media"),
+        _source("three", "Media"),
+    ])
+    topic = judgment.prepare_issue(multi, [multi])["topics"][0]
+    assert topic["verification_label"] == "多方报道"
+    assert topic["verified_source_count"] == 2
+
+    unchecked = _issue(sources=[_source("one", "Community", "unchecked")])
+    assert judgment.prepare_issue(unchecked, [unchecked])["topics"][0]["verification_label"] == "未核验"
+
+
+def test_explicit_status_and_source_metadata_are_allowlisted_not_invented():
+    issue = _issue(sources=[_source(
+        "one", "Official", is_primary=True, author="研究团队",
+        source_type="官方信息", intake_at="2026-07-31T08:10:00+08:00",
+        reviewed_at="2026-07-31T08:20:00+08:00",
+    )])
+    issue["topics"][0]["verification_status"] = "有争议"
+    issue["topics"][0]["affected_roles"] = ["AI 产品", "无效角色", "技术"]
+    topic = judgment.prepare_issue(issue, [issue])["topics"][0]
+
+    assert topic["verification_label"] == "有争议"
+    assert topic["affected_roles"] == ["AI 产品", "技术"]
+    assert topic["sources"][0]["source_type_label"] == "官方信息"
+    assert topic["sources"][0]["author"] == "研究团队"
+
+    unknown = _issue(sources=[_source("two", "Unknown")])
+    assert judgment.prepare_issue(unknown, [unknown])["topics"][0]["sources"][0]["source_type_label"] == ""
+
+
+def test_issue_metrics_use_only_real_snapshot_values():
+    issue = _issue(sources=[_source("one", "Official"), _source("two", "Media")])
+    view = judgment.prepare_issue(issue, [issue])
+    assert view["judgment_metrics"] == {
+        "topic_count": 1,
+        "verified_source_count": 2,
+        "reviewed_at": "2026-07-31T09:20:00+08:00",
+        "reviewed_time": "09:20",
+    }
+
+
+def test_timeline_links_only_exact_topic_id_and_is_newest_first():
+    newest = _issue("2026-07-31", "topic-one")
+    older = _issue("2026-07-29", "topic-one")
+    unrelated = _issue("2026-07-30", "topic-two")
+    unrelated["topics"][0]["title"] = newest["topics"][0]["title"]
+
+    rows = judgment.build_topic_timeline([older, unrelated, newest], "topic-one")
+    assert [row["issue_date"] for row in rows] == ["2026-07-31", "2026-07-29"]
+    assert all(row["topic_id"] == "topic-one" for row in rows)
+    assert judgment.build_topic_timeline([newest], "missing") == []
+
+
+if __name__ == "__main__":
+    tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
+    for test in tests:
+        test()
+    print(f"OK: {len(tests)} judgment tests passed")

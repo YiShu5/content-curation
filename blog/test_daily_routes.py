@@ -142,15 +142,32 @@ def test_home_uses_latest_published_issue_not_signal_cache():
     assert "先不加" not in html
 
 
+def test_home_explains_product_and_uses_real_issue_metrics():
+    with issue_client() as (client, store, _):
+        publish_fixture(store, "2026-07-11", "最新主题")
+        response = client.get("/")
+        html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert "每天 5 分钟，看清 AI 真正发生的变化" in html
+    assert "合并重复、核验来源" in html
+    assert "少看新闻，多留判断" in html
+    assert 'href="#today-changes"' in html and "查看今日 1 条" in html
+    assert 'href="/daily"' in html and "浏览往期变化" in html
+    assert "1 条变化" in html and "1 条已核验依据" in html and "复核于 09:00" in html
+    assert "每日 3 条" in html and "深度精选" in html and "问降噪" in html
+    assert 'aria-current="page">每日 3 条' in html
+    assert "往期简报" not in html and "深度内容库" not in html
+
+
 def test_dated_issue_is_stable_and_uses_historical_wording():
     with issue_client() as (client, store, _):
         publish_fixture(store, "2026-07-10", "固定主题")
         response = client.get("/daily/2026-07-10")
         html = response.get_data(as_text=True)
     assert response.status_code == 200
-    assert "这一天，哪些讨论值得知道？" in html
+    assert "这一天，1 个值得回看的变化" in html
     assert '<link rel="canonical" href="https://noise.example/daily/2026-07-10">' in html
-    assert "<title>降噪｜2026-07-10 值得知道的讨论</title>" in html
+    assert "<title>降噪｜2026-07-10 每日 3 条</title>" in html
     assert '<meta name="description" content="固定主题可能影响下一步判断。">' in html
     assert '<meta property="og:url" content="https://noise.example/daily/2026-07-10">' in html
     assert 'content="https://noise.example/"' not in html
@@ -187,7 +204,9 @@ def test_old_latest_is_labeled_and_published_snapshot_does_not_drift():
         )
         second = client.get("/").get_data(as_text=True)
     assert "最新一期 · 2026.07.11" in second
-    assert "这一天，哪些讨论值得知道？" in second
+    assert "这一天，1 个值得回看的变化" in second
+    assert "查看最新 1 条" in second and "最新一期 2026.07.11" in second
+    assert "查看今日 1 条" not in second
     assert "稳定主题" in first and "稳定主题" in second
     assert "不应该上首页的新主题" not in second
 
@@ -238,6 +257,29 @@ def test_only_corrupt_first_issue_is_not_misreported_as_never_published():
     assert "最新一期暂时无法读取" in html
     assert "还没有发布第一期" not in html
     assert "/library" in html  # 简报读不出时深度库入口仍可达
+
+
+def test_topic_timeline_is_exact_newest_first_and_unknown_is_404():
+    with issue_client(now="2026-07-12T09:00:00-07:00") as (client, store, _):
+        publish_fixture(store, "2026-07-09", "第一次变化")
+        publish_fixture(store, "2026-07-11", "第二次变化")
+        # 标题相同但 topic_id 不同，不应误并入时间线。
+        store.publish(
+            "2026-07-10",
+            [topic("第二次变化", topic_id="topic-other")],
+            [],
+            now=datetime.fromisoformat("2026-07-10T09:00:00-07:00"),
+        )
+        response = client.get("/topic/topic-1")
+        html = response.get_data(as_text=True)
+        unknown = client.get("/topic/missing")
+    assert response.status_code == 200
+    assert html.index("2026.07.11") < html.index("2026.07.09")
+    assert "2 次记录" in html
+    assert "第一次变化" in html and "第二次变化" in html
+    assert "2026.07.10" not in html
+    assert 'aria-current="page">每日 3 条' in html
+    assert unknown.status_code == 404
 
 
 if __name__ == "__main__":

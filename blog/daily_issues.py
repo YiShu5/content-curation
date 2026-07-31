@@ -40,7 +40,13 @@ DAILY_TEXT_LIMITS = {
     "missing_angle_max": 80,
     "main_line_max": 48,
     "editor_note_max": 300,
+    "source_author_max": 80,
+    "source_time_max": 64,
 }
+
+AFFECTED_ROLES = ("AI 产品", "创业", "技术", "内容", "政策", "安全")
+TOPIC_VERIFICATION_STATUSES = ("已核验", "多方报道", "有争议", "待观察", "未核验")
+SOURCE_TYPES = ("一手来源", "官方信息", "权威媒体", "行业媒体", "社区讨论")
 
 
 _STORE_LOCK = threading.RLock()
@@ -65,7 +71,12 @@ _SOURCE_FIELDS = (
     "published_at",
     "is_primary",
     "verification_status",
+    "author",
+    "source_type",
+    "intake_at",
+    "reviewed_at",
 )
+_SOURCE_OPTIONAL_FIELDS = ("author", "source_type", "intake_at", "reviewed_at")
 _ISSUE_FIELDS = (
     "schema_version",
     "issue_date",
@@ -191,7 +202,16 @@ class DailyIssueStore:
                     continue
                 if not isinstance(value, str):
                     raise DailyIssueValidationError(f"信源 {field} 必须为文本")
-                clean[field] = value.strip()
+                value = value.strip()
+                if field in _SOURCE_OPTIONAL_FIELDS and not value:
+                    continue
+                if field == "author" and len(value) > DAILY_TEXT_LIMITS["source_author_max"]:
+                    raise DailyIssueValidationError("信源作者超出长度限制")
+                if field in {"intake_at", "reviewed_at"} and len(value) > DAILY_TEXT_LIMITS["source_time_max"]:
+                    raise DailyIssueValidationError("信源时间超出长度限制")
+                if field == "source_type" and value not in SOURCE_TYPES:
+                    raise DailyIssueValidationError("信源类型不受支持")
+                clean[field] = value
             required_fields = (
                 "source_id",
                 "title",
@@ -281,9 +301,37 @@ class DailyIssueStore:
             )
             if missing_angle:
                 clean["missing_angle"] = missing_angle
+            affected_roles = raw.get("affected_roles")
+            if affected_roles is not None:
+                if not isinstance(affected_roles, list):
+                    raise DailyIssueValidationError("受影响角色必须为列表")
+                normalized_roles = []
+                for role in affected_roles:
+                    if not isinstance(role, str) or role.strip() not in AFFECTED_ROLES:
+                        raise DailyIssueValidationError("受影响角色不受支持")
+                    role = role.strip()
+                    if role not in normalized_roles:
+                        normalized_roles.append(role)
+                if normalized_roles:
+                    clean["affected_roles"] = normalized_roles
+            verification_status = str(raw.get("verification_status") or "").strip()
+            if verification_status:
+                if verification_status not in TOPIC_VERIFICATION_STATUSES:
+                    raise DailyIssueValidationError("主题核验状态不受支持")
+                clean["verification_status"] = verification_status
             if is_attention:
                 clean["attention_status"] = raw.get("attention_status")
             clean["sources"] = self._validated_sources(raw.get("sources", []))
+            readable_publishers = {
+                str(source.get("publisher_key") or "").strip()
+                for source in clean["sources"]
+                if source.get("verification_status") == "readable"
+                and str(source.get("publisher_key") or "").strip()
+            }
+            if clean.get("verification_status") == "已核验" and not readable_publishers:
+                raise DailyIssueValidationError("已核验主题必须至少有一个已读取信源")
+            if clean.get("verification_status") == "多方报道" and len(readable_publishers) < 2:
+                raise DailyIssueValidationError("多方报道主题必须至少有两个已读取独立信源")
             clean["independent_source_count"] = len({
                 str(source.get("publisher_key") or "").strip()
                 for source in clean["sources"]

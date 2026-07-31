@@ -31,7 +31,7 @@
                 {% if article.duration %}<span class="d-sep">·</span><span>{{ article.duration }} 分钟</span>{% endif %}
             </div>
             {% if article.link %}
-            <a href="{{ article.link }}" target="_blank" class="d-hero-link">{{ article.platform }} ↗</a>
+            <a href="{{ article.link }}" target="_blank" rel="noopener noreferrer" class="d-hero-link">{{ article.platform }} ↗</a>
             {% endif %}
         </div>
     </div>
@@ -203,7 +203,7 @@
 
         {% if article.link %}
         <div class="d-source">
-            <a href="{{ article.link }}" target="_blank" rel="noopener">查看原始内容 →</a>
+            <a href="{{ article.link }}" target="_blank" rel="noopener noreferrer">查看原始内容 →</a>
         </div>
         {% endif %}
     </div>

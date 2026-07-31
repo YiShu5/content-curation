@@ -1,16 +1,16 @@
 {% extends "base.html" %}
 
-{% block title %}{% if issue %}降噪｜{{ issue.issue_date }} 值得知道的讨论{% else %}降噪{% endif %}{% endblock %}
-{% block body_class %}daily-page{% endblock %}
+{% block title %}{% if issue %}降噪｜{{ issue.issue_date }} 每日 3 条{% else %}降噪｜每天 5 分钟看清 AI 变化{% endif %}{% endblock %}
+{% block meta_description %}{% if issue %}{{ issue.topics[0].importance_reason }}{% else %}合并重复、核验来源，每天最多留下 3 条可能影响下一步判断的 AI 变化。{% endif %}{% endblock %}
+{% block og_type %}{% if issue %}article{% else %}website{% endif %}{% endblock %}
+{% block body_class %}daily-page home-judgment-page{% endblock %}
 {% block header_actions %}{% if is_admin %}{% include "_admin_daily_dialog.html" %}{% endif %}{% endblock %}
 {% block extra_styles %}{% if is_admin %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-daily.css') }}">{% endif %}{% endblock %}
 {% block extra_head %}
 {% if issue %}
 <link rel="canonical" href="{{ canonical_url }}">
-<meta name="description" content="{{ issue.topics[0].why_ranked }}">
-<meta property="og:type" content="article">
-<meta property="og:title" content="降噪｜{{ issue.issue_date }} 值得知道的讨论">
-<meta property="og:description" content="{{ issue.topics[0].why_ranked }}">
+<meta property="og:title" content="降噪｜{{ issue.issue_date }} 每日 3 条">
+<meta property="og:description" content="{{ issue.topics[0].importance_reason }}">
 <meta property="og:url" content="{{ canonical_url }}">
 <meta property="og:image" content="{{ og_image_url }}">
 {% endif %}
@@ -20,6 +20,25 @@
 {% block hero %}{% endblock %}
 
 {% block content %}
+<section class="product-intro" aria-labelledby="productTitle">
+  <p class="product-promise">少看新闻，多留判断。</p>
+  <h1 id="productTitle">每天 5 分钟，看清 AI 真正发生的变化</h1>
+  <p class="product-subtitle">合并重复、核验来源，只留下最多 3 条可能影响你下一步判断的信息。重要内容进入深度精选，之后一句话找回。</p>
+  <div class="product-actions">
+    <a class="product-primary" href="#today-changes">{% if issue and is_current_day %}查看今日 {{ issue.judgment_metrics.topic_count }} 条{% elif issue %}查看最新 {{ issue.judgment_metrics.topic_count }} 条{% else %}查看更新状态{% endif %}</a>
+    <a class="product-secondary" href="{{ url_for('daily_archive') }}">浏览往期变化</a>
+  </div>
+  {% if issue %}
+  <p class="product-metrics" aria-label="本期真实数据">
+    {% if not is_current_day %}<span>最新一期 {{ issue.issue_date|replace('-', '.') }}</span>{% endif %}
+    <span>{{ issue.judgment_metrics.topic_count }} 条变化</span>
+    <span>{{ issue.judgment_metrics.verified_source_count }} 条已核验依据</span>
+    {% if issue.judgment_metrics.reviewed_time %}<span>复核于 {{ issue.judgment_metrics.reviewed_time }}</span>{% endif %}
+  </p>
+  {% else %}
+  <p class="product-metrics"><span>今日简报准备中</span></p>
+  {% endif %}
+</section>
 {% include "_daily_brief.html" %}
 {% if issue %}
 <div class="daily-share">
@@ -32,7 +51,7 @@
 {% endif %}
 
 <div class="library-entry">
-    <a href="{{ url_for('library') }}">深度内容库 · {{ library_count }} 条 AI 深度解读 →</a>
+    <a href="{{ url_for('library') }}">深度精选 · {{ library_count }} 条可复用认知 →</a>
 </div>
 
 <!-- 悬浮搜索（哆啦A梦四维口袋） -->

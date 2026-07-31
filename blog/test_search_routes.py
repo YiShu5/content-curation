@@ -1,0 +1,134 @@
+"""Search product route tests."""
+
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import app as app_module
+from app import app
+import embeddings
+import today_signal
+
+
+RECORD = {
+    "id": "deep-one",
+    "title": "Agent 产品设计复盘",
+    "cover_url": "",
+    "platform": "YouTube",
+    "creator": "测试作者",
+    "pub_date": "2026-07-20",
+    "duration": 32,
+    "guests": "",
+    "summary": "这是一段可复用的 Agent 产品设计经验。",
+    "topic": "AI 产品",
+    "score_total": 82,
+    "score_verdict": "强烈推荐",
+    "scores": {},
+    "key_quotes": [],
+    "core_ideas": [],
+    "key_insights": "",
+    "why_watch": "",
+    "link": "https://example.com/original",
+}
+
+
+def _client():
+    app.config["TESTING"] = True
+    return app.test_client()
+
+
+def test_empty_search_page_explains_value_and_has_clickable_examples():
+    html = _client().get("/search").get_data(as_text=True)
+    assert "一句话找回你需要的内容" in html
+    assert "不只匹配标题" in html
+    assert '<form' in html and 'name="q"' in html
+    assert "/search?q=" in html
+    assert "最近 Agent 产品有哪些值得复用的方法？" in html
+    assert 'aria-current="page">问降噪' in html
+
+
+def test_plain_search_renders_results_without_pretending_to_answer():
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.88)]
+    ):
+        html = _client().get("/search?q=Agent%20产品").get_data(as_text=True)
+    assert "1 条相关内容" in html
+    assert "Agent 产品设计复盘" in html
+    assert "88%" in html
+    assert "基于这些材料的回答" not in html
+
+
+def test_question_answer_maps_every_reference_to_a_real_link():
+    bundle = {
+        "answer": "这周更值得关注 Agent 的生产落地。[库1] [资讯1]",
+        "sources": [
+            {"ref": "库1", "title": RECORD["title"], "url": "/article/deep-one",
+             "publisher": "深度精选", "published_at": "2026-07-20", "is_external": False},
+            {"ref": "资讯1", "title": "官方发布 Agent 更新", "url": "https://official.example/news",
+             "publisher": "Official", "published_at": "2026-07-31", "is_external": True},
+        ],
+    }
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.91)]
+    ), patch.object(today_signal, "answer_query_bundle", return_value=bundle):
+        html = _client().get("/search?q=这周Agent发生了什么？").get_data(as_text=True)
+    assert "基于这些材料的回答" in html
+    assert "[库1]" in html and "[资讯1]" in html
+    assert 'href="/article/deep-one"' in html
+    assert 'href="https://official.example/news"' in html
+    assert 'target="_blank" rel="noopener noreferrer"' in html
+    assert "2026-07-31" in html
+
+
+def test_answer_bundle_returns_only_cited_materials_and_rejects_uncited_answer():
+    news = [
+        {"title": "资讯一", "summary": "摘要", "url": "https://news.example/1", "source": "News", "score": 90},
+        {"title": "资讯二", "summary": "摘要", "url": "https://news.example/2", "source": "News", "score": 80},
+    ]
+    with patch.object(today_signal, "fetch_aihot", return_value=news), patch.object(
+        today_signal, "_chat_json", return_value={"answer": "结论来自材料。[库1] [资讯2]"}
+    ):
+        bundle = today_signal.answer_query_bundle("发生了什么？", [RECORD])
+    assert [source["ref"] for source in bundle["sources"]] == ["库1", "资讯2"]
+
+    with patch.object(today_signal, "fetch_aihot", return_value=news), patch.object(
+        today_signal, "_chat_json", return_value={"answer": "没有引用的断言"}
+    ):
+        bundle = today_signal.answer_query_bundle("发生了什么？", [RECORD])
+    assert bundle == {"answer": "", "sources": []}
+
+
+def test_answer_markdown_escapes_raw_html():
+    bundle = {
+        "answer": "<script>bad()</script> **有依据的判断** [库1]",
+        "sources": [{"ref": "库1", "title": RECORD["title"], "url": "/article/deep-one",
+                     "publisher": "深度精选", "published_at": "2026-07-20", "is_external": False}],
+    }
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.91)]
+    ), patch.object(today_signal, "answer_query_bundle", return_value=bundle):
+        html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
+    assert "<script>bad()" not in html
+    assert "&lt;script&gt;bad()&lt;/script&gt;" in html
+    assert "<strong>有依据的判断</strong>" in html
+
+
+def test_answer_failure_falls_back_to_search_results():
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.77)]
+    ), patch.object(today_signal, "answer_query_bundle", side_effect=RuntimeError("offline")):
+        response = _client().get("/search?q=Agent怎么落地？")
+        html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert "Agent 产品设计复盘" in html
+    assert "基于这些材料的回答" not in html
+    assert "offline" not in html
+
+
+if __name__ == "__main__":
+    tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
+    for test in tests:
+        test()
+    print(f"OK: {len(tests)} search route tests passed")

@@ -58,6 +58,7 @@ def test_library_page_renders_grid():
     assert resp.status_code == 200
     assert 'id="deep-library"' in html
     assert "暂无内容" in html
+    assert '<meta name="description" content="降噪每天合并重复 AI 信息' in html
     print("✓ library page renders grid")
 
 
@@ -93,7 +94,18 @@ def test_detail_related_prefers_cover_url():
     with app.test_request_context("/article/a"):
         html = render_template("detail.html", article=article, related=related)
     assert 'src="/cover-local/archive-dir"' in html
+    assert 'target="_blank" rel="noopener noreferrer"' in html
     print("✓ detail related prefers cover_url")
+
+
+def test_custom_404_keeps_product_navigation_and_next_steps():
+    client = app.test_client()
+    response = client.get("/this-page-does-not-exist")
+    html = response.get_data(as_text=True)
+    assert response.status_code == 404
+    assert "这条信息没有留下来" in html
+    assert "返回今日 3 条" in html and "去问降噪" in html
+    assert "每日 3 条" in html and "深度精选" in html and "问降噪" in html
 
 
 def test_ingest_status_passes_through_record_id():
@@ -222,6 +234,7 @@ if __name__ == "__main__":
     test_homepage_is_brief_only_and_links_library()
     test_library_page_renders_grid()
     test_detail_related_prefers_cover_url()
+    test_custom_404_keeps_product_navigation_and_next_steps()
     test_ingest_status_passes_through_record_id()
     test_detail_quote_anchor()
     test_missing_attention_promote_does_not_write_positive_log()

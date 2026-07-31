@@ -76,7 +76,7 @@ def test_three_topics_render_one_lead_and_two_side_cards():
     assert "daily-topic-rank-1" in html
     assert "daily-topic-rank-2" in html
     assert "daily-topic-rank-3" in html
-    assert "2 个独立信源已核验" in html
+    assert "多方报道" in html
     assert "2026.07.11" in html
 
 
@@ -94,7 +94,7 @@ def test_unverified_source_does_not_inflate_badge_and_is_marked():
     assert "独立信源已核验" not in html
     assert "Publisher 1" in html
     # 未核验的来源在证据列表里明示
-    assert "（未核验）" in html
+    assert "未核验" in html
 
 
 def test_public_template_contains_no_management_payload():
@@ -132,17 +132,17 @@ def test_unavailable_source_is_plain_text_and_attention_is_minimal():
     assert "<details" not in attention_html
 
 
-def test_missing_angle_renders_on_lead_card_only_and_tolerates_old_snapshots():
+def test_missing_angle_renders_as_unknown_on_each_card_and_tolerates_old_snapshots():
     issue = issue_fixture(topic_count=3)
     for t in issue["topics"]:
         t["missing_angle"] = f"角度{t['rank']}未被说清"
     html = render_brief(issue)
-    assert "还没人说清的是" in html
+    assert "未知" in html
     assert "角度1未被说清" in html
-    assert "角度2未被说清" not in html  # 侧卡不渲染
+    assert "角度2未被说清" in html
     # 旧快照没有该字段 → 不渲染且不报错
     old = render_brief(issue_fixture(topic_count=3))
-    assert "还没人说清的是" not in old
+    assert "角度1未被说清" not in old
 
 
 def test_main_line_replaces_boilerplate_and_editor_note_marks_human():
@@ -160,6 +160,29 @@ def test_main_line_replaces_boilerplate_and_editor_note_marks_human():
     # 非当日归档语境用「当日主线」措辞
     dated = render_brief(issue, is_home=False, is_current_day=False)
     assert "当日主线" in dated
+
+
+def test_topic_card_uses_judgment_framework_and_timeline_link():
+    issue = issue_fixture(topic_count=1)
+    topic = issue["topics"][0]
+    topic["affected_roles"] = ["AI 产品", "技术"]
+    topic["verification_label"] = "多方报道"
+    topic["new_information"] = topic["what_happened"]
+    topic["importance_reason"] = topic["why_ranked"]
+    topic["uncertainties"] = "真实生产负载仍待观察"
+    topic["timeline_count"] = 2
+    for source_row in topic["sources"]:
+        source_row["verification_label"] = "已核验"
+        source_row["source_type_label"] = "官方信息"
+    html = render_brief(issue)
+    assert ">变化<" in html
+    assert ">这对你意味着什么<" in html
+    assert "受影响" in html and "AI 产品" in html and "技术" in html
+    assert "争议" in html
+    assert "未知" in html and "真实生产负载仍待观察" in html
+    assert "依据" in html and "官方信息" in html and "已核验" in html
+    assert "/topic/topic-1" in html
+    assert "2 次更新" in html
 
 
 if __name__ == "__main__":

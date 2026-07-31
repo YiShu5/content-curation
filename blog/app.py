@@ -94,6 +94,7 @@ from daily_issues import (
     validate_issue_date,
 )
 import daily_editor
+import judgment
 
 app = Flask(__name__)
 app.config.from_object(Config)
@@ -105,9 +106,19 @@ app.jinja_env.filters['strip_md'] = _strip_markdown
 
 @app.context_processor
 def admin_template_context():
+    endpoint = request.endpoint or ""
+    if endpoint in {"index", "daily_archive", "daily_issue", "topic_timeline"}:
+        active_nav = "daily"
+    elif endpoint in {"library", "detail"}:
+        active_nav = "library"
+    elif endpoint == "search":
+        active_nav = "search"
+    else:
+        active_nav = ""
     return {
         "is_admin": admin_auth.is_admin(),
         "admin_csrf_token": admin_auth.csrf_token() if admin_auth.is_admin() else "",
+        "active_nav": active_nav,
     }
 
 
@@ -119,6 +130,11 @@ def prevent_admin_cache(response):
     ):
         response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.errorhandler(404)
+def page_not_found(_error):
+    return render_template("404.html"), 404
 
 
 @app.route("/admin/login", methods=["GET", "POST"])
@@ -259,8 +275,9 @@ def _issue_view(issue, *, is_home, daily_error=""):
         except (DailyIssueCorrupt, DailyIssueConflict, ValueError) as exc:
             draft_available = False
             draft_message = str(exc)
+    issue_view = judgment.prepare_issue(issue, _issue_store().list_issues()) if issue else None
     return {
-        "issue": issue,
+        "issue": issue_view,
         "daily_error": daily_error,
         "is_home": is_home,
         "is_current_day": issue_date == today,
@@ -383,6 +400,7 @@ def _editor_request(issue_date, action):
                 return {"status": "bad_request", "message": "preview_surface 无效"}, 400
             issue = store.preview(issue_date, selected, attention, now=_local_now(),
                                   main_line=main_line, editor_note=editor_note)
+            issue = judgment.prepare_issue(issue, [issue])
             rendered = render_template("_daily_brief.html", issue=issue, daily_error="",
                                        is_home=surface == "home", is_current_day=issue_date == today)
             return {"status": "ok", "html": rendered}
@@ -498,6 +516,22 @@ def daily_issue(issue_date):
     return render_template("daily.html", **_issue_view(issue, is_home=False))
 
 
+@app.get("/topic/<topic_id>")
+def topic_timeline(topic_id):
+    if not _re.fullmatch(r"[A-Za-z0-9._:-]{1,96}", str(topic_id or "")):
+        abort(404)
+    issues = _issue_store().list_issues()
+    timeline = judgment.build_topic_timeline(issues, topic_id)
+    if not timeline:
+        abort(404)
+    return render_template(
+        "topic_timeline.html",
+        topic_id=topic_id,
+        topic_title=timeline[0]["title"],
+        timeline=timeline,
+    )
+
+
 # 问句型查询的标志词（命中则走「AI 综合回答」，否则纯列卡片）
 _Q_MARKERS = ("?", "？", "啥", "什么", "怎么", "如何", "为什么", "哪些", "哪几", "哪个",
               "对比", "区别", "总结", "概况", "趋势", "看法", "观点", "这周", "本周",
@@ -512,7 +546,8 @@ def _is_question(q):
 def search():
     query = (request.args.get("q") or "").strip()
     if not query:
-        return render_template("search.html", query="", results=[], answer="", error="")
+        return render_template("search.html", query="", results=[], answer="",
+                               answer_sources=[], error="")
 
     records = load_archive_records()
     import embeddings
@@ -520,11 +555,12 @@ def search():
     try:
         hits = embeddings.search(query, records)
     except embeddings.EmbeddingError as e:
-        return render_template("search.html", query=query, results=[], answer="", error=str(e))
+        return render_template("search.html", query=query, results=[], answer="",
+                               answer_sources=[], error=str(e))
     except Exception as e:
         print(f"[ERROR] 语义搜索失败: {e}")
         return render_template("search.html", query=query, results=[], answer="",
-                               error="语义搜索出错，请稍后重试。")
+                               answer_sources=[], error="语义搜索出错，请稍后重试。")
 
     # 把相似度分附到 record 上，方便模板展示
     results = []
@@ -535,15 +571,19 @@ def search():
 
     # 问句型查询 → 综合「库 + 本周 AI HOT」生成一段 AI 回答（智能判断；失败不影响列表）
     answer = ""
+    answer_sources = []
     if _is_question(query):
         try:
-            answer = today_signal.answer_query(query, results)  # 用全量 top 结果作上下文
+            bundle = today_signal.answer_query_bundle(query, results)
+            answer = str(bundle.get("answer") or "")
+            answer_sources = list(bundle.get("sources") or []) if answer else []
         except Exception as e:
             print(f"[WARN] AI 回答生成失败: {e}")
         if answer:
             results = results[:4]  # 有回答时，卡片只留少量「依据」，不刷屏
 
-    return render_template("search.html", query=query, results=results, answer=answer, error="")
+    return render_template("search.html", query=query, results=results, answer=answer,
+                           answer_sources=answer_sources, error="")
 
 
 @app.route("/article/<record_id>")

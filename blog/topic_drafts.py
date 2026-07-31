@@ -4,7 +4,11 @@ import hashlib
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from daily_issues import DAILY_TEXT_LIMITS
+from daily_issues import (
+    AFFECTED_ROLES,
+    DAILY_TEXT_LIMITS,
+    SOURCE_TYPES,
+)
 
 
 DROP_QUERY_KEYS = {"fbclid", "gclid", "ref", "source"}
@@ -65,7 +69,7 @@ def normalize_source_item(item, verification_status="unchecked"):
     if not canonical:
         return None
     publisher_key = _publisher_key(item, canonical)
-    return {
+    result = {
         "source_id": hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:16],
         "provider_item_id": str(item.get("id") or ""),
         "title": _clean_text(item.get("title")),
@@ -78,6 +82,21 @@ def normalize_source_item(item, verification_status="unchecked"):
         "verification_status": str(verification_status or "unchecked"),
         "provider_score": _safe_int(item.get("score")),
     }
+    author = _clean_text(item.get("author"))
+    source_type = _clean_text(item.get("source_type"))
+    intake_at = _clean_text(item.get("intake_at") or item.get("fetched_at"))
+    reviewed_at = _clean_text(item.get("reviewed_at"))
+    if author:
+        result["author"] = author[:DAILY_TEXT_LIMITS["source_author_max"]]
+    if source_type in SOURCE_TYPES:
+        result["source_type"] = source_type
+    elif result["is_primary"]:
+        result["source_type"] = "一手来源"
+    if intake_at:
+        result["intake_at"] = intake_at[:DAILY_TEXT_LIMITS["source_time_max"]]
+    if reviewed_at:
+        result["reviewed_at"] = reviewed_at[:DAILY_TEXT_LIMITS["source_time_max"]]
+    return result
 
 
 def dedupe_input_items_by_canonical_url(items):
@@ -285,6 +304,15 @@ def normalize_editor_topic(raw, clusters, rank):
         "missing_angle": _clean_text(raw.get("missing_angle")),
         "video_queries": _clean_list(raw.get("video_queries"), 2),
     })
+    affected_roles = _clean_list(raw.get("affected_roles"), len(AFFECTED_ROLES))
+    affected_roles = [role for role in affected_roles if role in AFFECTED_ROLES]
+    if affected_roles:
+        topic["affected_roles"] = list(dict.fromkeys(affected_roles))
+    verification_status = _clean_text(raw.get("verification_status"))
+    # “已核验 / 多方报道”由持久层依据已读独立信源数计算；模型只可标注
+    # 争议、待观察或未核验，不能靠自述抬高证据等级。
+    if verification_status in {"有争议", "待观察", "未核验"}:
+        topic["verification_status"] = verification_status
     return _legacy_aliases(topic, primary_source)
 
 

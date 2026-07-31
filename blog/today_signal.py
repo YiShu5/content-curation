@@ -399,12 +399,12 @@ _EDITOR_PROMPT = """你是 NoiseFilter 主编。基于已经读取原文的事�
 
 排序原则：讨论广度负责发现，新闻重要性负责纠偏，信源质量负责兜底；重大模型发布、平台政策变化、关键产品停用可在讨论刚开始时进入高位。宁缺毋滥。
 
-每个主题输出：cluster_index、category、title、what_happened、discussion_focus（3 到 5 个，具体到观点分歧或关注点，每个 6-16 字，不要单个名词）、why_ranked、missing_angle、video_queries（2 个英文 YouTube 搜索词）。title 不超过 34 个中文字符；what_happened 只说一个核心事实；why_ranked 不重复事实。
+每个主题输出：cluster_index、category、title、what_happened、discussion_focus（3 到 5 个，具体到观点分歧或关注点，每个 6-16 字，不要单个名词）、why_ranked、missing_angle、affected_roles（只能从 AI 产品/创业/技术/内容/政策/安全中选）、verification_status（只在有争议/待观察/未核验时填写；已核验和多方报道由系统按真实信源计算，不要输出）、video_queries（2 个英文 YouTube 搜索词）。title 不超过 34 个中文字符；what_happened 只说一个核心事实；why_ranked 不重复事实。
 
 另输出 main_line：今日主线，一句 ≤40 字，为选出的几个主题找出共同的叙事线（今天的讨论都在围绕什么），供没时间刷热点的读者一眼定调。它必须横跨多个主题，不是第一条主题的复述；各主题之间没有真实共同线索时输出空字符串，不要硬凑。
 
 只输出 JSON：
-{{"main_line":"一句主线，或空字符串","topics":[{{"cluster_index":1,"category":"模型发布","title":"标题","what_happened":"一句核心事实。","discussion_focus":["焦点一","焦点二"],"why_ranked":"为什么值得今天先知道。","missing_angle":"仍缺什么","video_queries":["query one","query two"]}}]}}
+{{"main_line":"一句主线，或空字符串","topics":[{{"cluster_index":1,"category":"模型发布","title":"标题","what_happened":"一句核心事实。","discussion_focus":["焦点一","焦点二"],"why_ranked":"为什么值得今天先知道。","missing_angle":"仍缺什么","affected_roles":["AI 产品","技术"],"verification_status":"待观察","video_queries":["query one","query two"]}}]}}
 
 事件簇：
 {items}
@@ -715,10 +715,12 @@ def _read_cluster_primaries(clusters, limit=SHORTLIST_N):
             primary_url = topic_drafts.canonicalize_url(primary_item.get("url"))
             sources = []
             marked_readable = False
+            reviewed_at = datetime.now(_blog_timezone()).isoformat(timespec="minutes")
             for source in cluster.get("sources") or []:
                 normalized = dict(source)
                 if normalized.get("canonical_url") == primary_url:
                     normalized["verification_status"] = "readable"
+                    normalized["reviewed_at"] = reviewed_at
                     marked_readable = True
                 sources.append(normalized)
             if marked_readable:
@@ -1103,18 +1105,62 @@ def _top_news(news, n):
                                        -(x.get("score") or 0)))[:n]
 
 
-def answer_query(query, lib_results, days=7):
-    """问答式搜索：综合「库结果 + AI HOT 近 days 天」，DeepSeek 生成一段回答（markdown）。"""
+def answer_query_bundle(query, lib_results, days=7):
+    """Return an answer plus the exact materials behind its citation labels."""
     try:
         news = fetch_aihot(hours=days * 24)
     except Exception:
         news = []
-    lib = "\n".join(f"[库{i+1}] {r.get('title','')}｜{(r.get('summary') or '')[:120]}"
-                    for i, r in enumerate(lib_results[:5])) or "（无）"
-    nl = "\n".join(f"[资讯{i+1}] {n.get('title','')}｜{(n.get('summary') or '')[:80]}"
-                   for i, n in enumerate(_top_news(news, 20))) or "（无）"
+    library_materials = [
+        row for row in (lib_results or [])[:5]
+        if isinstance(row, dict) and row.get("id")
+    ]
+    news_materials = [
+        row for row in _top_news(news, 20)
+        if isinstance(row, dict) and str(row.get("url") or "").startswith(("http://", "https://"))
+    ]
+    lib = "\n".join(
+        f"[库{i+1}] {row.get('title','')}｜{(row.get('summary') or '')[:120]}"
+        for i, row in enumerate(library_materials)
+    ) or "（无）"
+    nl = "\n".join(
+        f"[资讯{i+1}] {row.get('title','')}｜{(row.get('summary') or '')[:80]}"
+        for i, row in enumerate(news_materials)
+    ) or "（无）"
     data = _chat_json(_ANSWER_PROMPT.format(query=query, lib=lib, news=nl), temperature=0.3)
-    return (data.get("answer") or "").strip()
+    sources = []
+    for index, row in enumerate(library_materials, 1):
+        sources.append({
+            "ref": f"库{index}",
+            "title": str(row.get("title") or ""),
+            "url": f"/article/{row['id']}",
+            "publisher": str(row.get("creator") or row.get("platform") or "深度精选"),
+            "published_at": str(row.get("pub_date") or ""),
+            "is_external": False,
+        })
+    for index, row in enumerate(news_materials, 1):
+        sources.append({
+            "ref": f"资讯{index}",
+            "title": str(row.get("title") or ""),
+            "url": str(row.get("url") or ""),
+            "publisher": str(row.get("source") or row.get("publisher") or "公开资讯"),
+            "published_at": str(row.get("publishedAt") or row.get("published_at") or "")[:10],
+            "is_external": True,
+        })
+    answer = (data.get("answer") or "").strip()
+    cited_refs = set(re.findall(r"\[((?:库|资讯)\d+)\]", answer))
+    available_refs = {source["ref"] for source in sources}
+    if not answer or not cited_refs or not cited_refs.issubset(available_refs):
+        return {"answer": "", "sources": []}
+    return {
+        "answer": answer,
+        "sources": [source for source in sources if source["ref"] in cited_refs],
+    }
+
+
+def answer_query(query, lib_results, days=7):
+    """Backward-compatible text-only answer entry point."""
+    return answer_query_bundle(query, lib_results, days=days)["answer"]
 
 
 def _blog_timezone():

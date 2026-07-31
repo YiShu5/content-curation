@@ -23,11 +23,16 @@ def test_topics_include_ai_frontier_and_unknown_falls_back():
 
 
 def test_score_dimensions_are_current_three_axis():
-    assert schema.SCORE_DIMENSIONS == [
+    projected = [
+        {key: row[key] for key in ("key", "label", "max")}
+        for row in schema.SCORE_DIMENSIONS
+    ]
+    assert projected == [
         {"key": "insight", "label": "洞察原创", "max": 50},
         {"key": "source", "label": "信源质量", "max": 25},
         {"key": "storytelling", "label": "故事可读", "max": 25},
     ]
+    assert all(len(row.get("rubric") or []) >= 4 for row in schema.SCORE_DIMENSIONS)
     print("✓ score dimensions schema")
 
 

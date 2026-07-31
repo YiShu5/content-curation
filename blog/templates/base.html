@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}降噪{% endblock %}</title>
+    <meta name="description" content="{% block meta_description %}降噪每天合并重复 AI 信息，核验来源，最多留下 3 条可能影响下一步判断的变化。{% endblock %}">
+    <meta property="og:site_name" content="降噪">
+    <meta property="og:type" content="{% block og_type %}website{% endblock %}">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/daily.css') }}">
@@ -30,9 +33,9 @@
                 </a>
             </div>
             <nav class="site-nav" aria-label="主导航">
-                <a href="{{ url_for('daily_archive') }}">往期简报</a>
-                <a href="{{ url_for('library') }}">深度内容库</a>
-                <a href="{{ url_for('search') }}">搜索</a>
+                <a href="{{ url_for('daily_archive') }}"{% if active_nav == 'daily' %} aria-current="page"{% endif %}>每日 3 条</a>
+                <a href="{{ url_for('library') }}"{% if active_nav == 'library' %} aria-current="page"{% endif %}>深度精选</a>
+                <a href="{{ url_for('search') }}"{% if active_nav == 'search' %} aria-current="page"{% endif %}>问降噪</a>
             </nav>
             {% block header_actions %}{% endblock %}
         </div>

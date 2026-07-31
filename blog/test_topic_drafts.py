@@ -261,6 +261,35 @@ def test_explicit_zero_limits_select_nothing():
     assert [topic["title"] for topic in remaining] == ["Only"]
 
 
+def test_editor_topic_keeps_only_supported_affected_roles_and_status():
+    clusters = build_clusters(
+        [item("Only", "https://only.test/news", "Only")],
+        [{"member_indices": [1]}],
+    )
+    raw = editor_topic(1, "Only")
+    raw["affected_roles"] = ["AI 产品", "技术", "无效角色", "AI 产品"]
+    raw["verification_status"] = "待观察"
+    draft = build_daily_draft(
+        clusters,
+        {"topics": [raw]},
+        draft_date="2026-07-11",
+        generated_at="2026-07-11 09:00",
+        window_hours=48,
+    )
+    selected = draft["topics"][0]
+    assert selected["affected_roles"] == ["AI 产品", "技术"]
+    assert selected["verification_status"] == "待观察"
+
+    raw["affected_roles"] = ["无效角色"]
+    raw["verification_status"] = "模型自信"
+    selected = build_daily_draft(
+        clusters, {"topics": [raw]}, draft_date="2026-07-11",
+        generated_at="2026-07-11 09:00", window_hours=48,
+    )["topics"][0]
+    assert "affected_roles" not in selected
+    assert "verification_status" not in selected
+
+
 if __name__ == "__main__":
     test_same_publisher_does_not_inflate_source_count()
     test_tracking_variants_are_globally_deduped_before_clustering()
@@ -273,4 +302,5 @@ if __name__ == "__main__":
     test_attention_split_is_disjoint_and_uses_supported_statuses()
     test_main_line_is_cleaned_truncated_and_defaults_empty()
     test_explicit_zero_limits_select_nothing()
+    test_editor_topic_keeps_only_supported_affected_roles_and_status()
     print("\n全部通过 ✅")

@@ -1,51 +1,63 @@
 {% extends "base.html" %}
 
-{% block title %}搜索「{{ query }}」· 降噪{% endblock %}
+{% block title %}{% if query %}问降噪：{{ query }}{% else %}问降噪｜一句话找回内容{% endif %}{% endblock %}
+{% block meta_description %}用一句话检索降噪深度精选；不只匹配标题，也匹配摘要、观点和语义。{% endblock %}
 
 {% block content %}
-<a href="/" class="anywhere-door" title="任意门 · 回首页">
-    <span class="ad-door">
-        <span class="ad-panel"></span>
-        <span class="ad-knob"></span>
-    </span>
-    <span class="ad-text">任意门 · 回首页</span>
-</a>
-
-<section class="search-head">
-    {% if query %}
-    <h1 class="search-title">「{{ query }}」</h1>
-    {% if not error %}
-    <p class="search-meta">语义匹配 · 共 {{ results|length }} 条结果</p>
-    {% endif %}
-    {% else %}
-    <h1 class="search-title">语义搜索</h1>
-    <p class="search-meta">输入一句话，按「意思」检索最相关的内容。</p>
-    {% endif %}
+<section class="search-product" aria-labelledby="searchTitle">
+  <p class="search-eyebrow">问降噪</p>
+  <h1 id="searchTitle">一句话找回你需要的内容</h1>
+  <p>不只匹配标题，也会从深度精选的摘要、观点和语义里，找出真正相关的内容。</p>
+  <form class="search-form" action="{{ url_for('search') }}" method="get" role="search">
+    <label class="sr-only" for="searchQuery">输入问题或主题</label>
+    <input id="searchQuery" type="search" name="q" value="{{ query }}" placeholder="例如：最近 Agent 产品有哪些值得复用的方法？" autocomplete="off" required>
+    <button type="submit">找回内容</button>
+  </form>
+  {% if not query %}
+  {% set examples = ['最近 Agent 产品有哪些值得复用的方法？', '模型评测应该关注哪些指标？', 'AI 产品如何验证真实需求？'] %}
+  <div class="search-examples" aria-label="搜索示例">
+    <span>你可以这样问</span>
+    {% for example in examples %}<a href="{{ url_for('search', q=example) }}">{{ example }}</a>{% endfor %}
+  </div>
+  {% endif %}
 </section>
 
+{% if query %}
+<section class="search-head" aria-label="检索结果概况">
+  <h2 class="search-title">「{{ query }}」</h2>
+  {% if not error %}<p class="search-meta">{{ results|length }} 条相关内容{% if answer %} · 已生成带依据的综合回答{% endif %}</p>{% endif %}
+</section>
+{% endif %}
+
 {% if answer %}
-<section class="search-answer">
-    <div class="sa-head">🤖 AI 回答 <span class="sa-sub">综合你的库 + 本周全网 AI 资讯</span></div>
-    <div class="sa-body">{{ answer | markdown | safe }}</div>
+<section class="search-answer" aria-labelledby="answerTitle">
+  <div class="sa-head" id="answerTitle">基于这些材料的回答 <span class="sa-sub">事实与判断均以编号回指来源</span></div>
+  <div class="sa-body">{{ answer | e | markdown | safe }}</div>
+  {% if answer_sources %}
+  <ol class="answer-sources" aria-label="回答依据">
+    {% for source in answer_sources %}
+    <li>
+      <a href="{{ source.url }}"{% if source.is_external %} target="_blank" rel="noopener noreferrer"{% endif %}>
+        <strong>[{{ source.ref }}]</strong> {{ source.title }}
+      </a>
+      <span>{{ source.publisher }}{% if source.published_at %} · {{ source.published_at }}{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
 </section>
 {% endif %}
 
 {% if error %}
-<div class="empty-state">
-    <p>{{ error }}</p>
-</div>
+<div class="empty-state" role="status"><p>{{ error }}</p></div>
 {% elif query and not results and not answer %}
-<div class="empty-state">
-    <p>没有找到与「{{ query }}」相关的内容。</p>
-</div>
+<div class="empty-state"><p>暂时没有找到与「{{ query }}」相关的内容。换个更具体的说法，或去深度精选浏览。</p></div>
 {% endif %}
 
 {% if results %}
-{% if answer %}<div class="search-results-label">📚 依据 · 库里相关内容</div>{% endif %}
-<section class="card-grid" id="card-grid">
-    {% for r in results %}
-    {% include "_card.html" %}
-    {% endfor %}
+{% if answer %}<div class="search-results-label">回答引用的深度精选</div>{% endif %}
+<section class="card-grid" id="card-grid" aria-label="相关内容">
+    {% for r in results %}{% include "_card.html" %}{% endfor %}
 </section>
 {% endif %}
 {% endblock %}
