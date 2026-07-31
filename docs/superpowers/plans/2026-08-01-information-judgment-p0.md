@@ -1,7 +1,7 @@
 # 信息判断产品 P0 实施计划
 
-> 分支：`codex/information-judgment-p0`  
-> 基线：`origin/master@940f1ce`  
+> 分支：`codex/information-judgment-p0`
+> 基线：`origin/master@940f1ce`
 > 策略：保留 Flask/Jinja 与 JSON 真相源，测试先行，旧数据零迁移。
 
 ## Task 1：建立判断展示模型与兼容契约
