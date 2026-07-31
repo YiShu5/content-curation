@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}降噪｜{{ issue.issue_date }} 每日 3 条{% endblock %}
+{% block title %}降噪｜{{ issue.issue_date }} 每日判断{% endblock %}
 {% block meta_description %}{{ issue.topics[0].importance_reason }}{% endblock %}
 {% block og_type %}article{% endblock %}
 {% block body_class %}daily-page{% endblock %}
@@ -9,7 +9,7 @@
 {% block extra_head %}
 {% if issue %}
 <link rel="canonical" href="{{ canonical_url }}">
-<meta property="og:title" content="降噪｜{{ issue.issue_date }} 每日 3 条">
+<meta property="og:title" content="降噪｜{{ issue.issue_date }} 每日判断">
 <meta property="og:description" content="{{ issue.topics[0].importance_reason }}">
 <meta property="og:url" content="{{ canonical_url }}">
 <meta property="og:image" content="{{ og_image_url }}">

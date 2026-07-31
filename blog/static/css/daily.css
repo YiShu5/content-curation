@@ -68,6 +68,7 @@ body.daily-page .container { max-width: 1180px; }
 .product-promise { margin: 0 0 12px; color: #b85f42; font-size: 12px; font-weight: 900; letter-spacing: .14em; }
 .product-intro h1 { max-width: 820px; margin: 0; color: #181a1d; font: 900 clamp(38px, 6vw, 68px)/1.04 var(--font-serif); letter-spacing: -.065em; text-wrap: balance; }
 .product-subtitle { max-width: 720px; margin: 20px 0 0; color: #57534d; font-size: 16px; line-height: 1.8; }
+.product-standard { margin: 8px 0 0; color: #77716a; font-size: 12px; font-weight: 750; }
 .product-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
 .product-actions a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 18px; border: 1px solid #1e2226; border-radius: 999px; font-size: 13px; font-weight: 850; text-decoration: none; transition: transform .16s ease, background .16s ease, border-color .16s ease; }
 .product-actions a:hover { transform: translateY(-1px); }

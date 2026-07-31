@@ -104,8 +104,8 @@ def test_custom_404_keeps_product_navigation_and_next_steps():
     html = response.get_data(as_text=True)
     assert response.status_code == 404
     assert "这条信息没有留下来" in html
-    assert "返回今日 3 条" in html and "去问降噪" in html
-    assert "每日 3 条" in html and "深度精选" in html and "问降噪" in html
+    assert "返回今日判断" in html and "去问降噪" in html
+    assert "每日判断" in html and "深度精选" in html and "问降噪" in html
 
 
 def test_ingest_status_passes_through_record_id():

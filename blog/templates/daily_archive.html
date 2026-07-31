@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}降噪｜每日 3 条{% endblock %}
+{% block title %}降噪｜每日判断{% endblock %}
 {% block body_class %}daily-page{% endblock %}
 {% block content %}
 <section class="daily-archive" aria-labelledby="archiveTitle">
-  <header><p>每日降噪</p><h1 id="archiveTitle">往期变化</h1><span>每天最多 3 条，不凑数。回看真正改变判断的信息增量。</span></header>
+  <header><p>每日降噪</p><h1 id="archiveTitle">往期变化</h1><span>每天最多 3 条，不为数量凑数。回看真正改变判断的信息增量。</span></header>
   {% if issues %}
   <ol>
     {% for row in issues %}

@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{{ topic_title }}｜话题时间线 · 降噪{% endblock %}
-{% block meta_description %}按日期查看「{{ topic_title }}」在每日降噪中的已核验变化。{% endblock %}
+{% block meta_description %}按日期查看「{{ topic_title }}」在每日降噪中的已发布变化。{% endblock %}
 {% block body_class %}daily-page{% endblock %}
 {% block content %}
 <section class="topic-timeline" aria-labelledby="timelineTitle">
-  <a class="timeline-back" href="{{ url_for('daily_archive') }}">← 返回每日 3 条</a>
+  <a class="timeline-back" href="{{ url_for('daily_archive') }}">← 返回每日判断</a>
   <header>
     <p>话题时间线 · {{ timeline|length }} 次记录</p>
     <h1 id="timelineTitle">{{ topic_title }}</h1>

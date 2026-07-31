@@ -151,11 +151,21 @@ def test_home_explains_product_and_uses_real_issue_metrics():
     assert "每天 5 分钟，看清 AI 真正发生的变化" in html
     assert "合并重复、核验来源" in html
     assert "少看新闻，多留判断" in html
-    assert 'href="#today-changes"' in html and "查看今日 1 条" in html
+    assert "重要内容持续沉淀，之后一句话找回。" in html
+    assert "每天最多 3 条，不为数量凑数。" in html
+    assert 'href="#today-changes"' in html and "查看今日判断" in html
     assert 'href="/daily"' in html and "浏览往期变化" in html
-    assert "1 条变化" in html and "1 条已核验依据" in html and "复核于 09:00" in html
-    assert "每日 3 条" in html and "深度精选" in html and "问降噪" in html
-    assert 'aria-current="page">每日 3 条' in html
+    assert "今日最终保留 1 条判断" in html
+    assert "引用了 1 个原始来源" in html
+    assert "关联了 1 个话题" in html
+    assert "最后更新 09:00" in html
+    assert "每日判断" in html and "深度精选" in html and "问降噪" in html
+    assert 'aria-current="page">每日判断' in html
+    assert "扫描" not in html
+    assert "重要内容一键沉淀" not in html
+    assert all(label not in html for label in (
+        "保存到我的知识库", "我的沉淀", "订阅成功", "关注话题提醒"
+    ))
     assert "往期简报" not in html and "深度内容库" not in html
 
 
@@ -167,7 +177,7 @@ def test_dated_issue_is_stable_and_uses_historical_wording():
     assert response.status_code == 200
     assert "这一天，1 个值得回看的变化" in html
     assert '<link rel="canonical" href="https://noise.example/daily/2026-07-10">' in html
-    assert "<title>降噪｜2026-07-10 每日 3 条</title>" in html
+    assert "<title>降噪｜2026-07-10 每日判断</title>" in html
     assert '<meta name="description" content="固定主题可能影响下一步判断。">' in html
     assert '<meta property="og:url" content="https://noise.example/daily/2026-07-10">' in html
     assert 'content="https://noise.example/"' not in html
@@ -205,8 +215,8 @@ def test_old_latest_is_labeled_and_published_snapshot_does_not_drift():
         second = client.get("/").get_data(as_text=True)
     assert "最新一期 · 2026.07.11" in second
     assert "这一天，1 个值得回看的变化" in second
-    assert "查看最新 1 条" in second and "最新一期 2026.07.11" in second
-    assert "查看今日 1 条" not in second
+    assert "查看最新判断" in second and "最新一期 2026.07.11" in second
+    assert "查看今日判断" not in second
     assert "稳定主题" in first and "稳定主题" in second
     assert "不应该上首页的新主题" not in second
 
@@ -278,7 +288,7 @@ def test_topic_timeline_is_exact_newest_first_and_unknown_is_404():
     assert "2 次记录" in html
     assert "第一次变化" in html and "第二次变化" in html
     assert "2026.07.10" not in html
-    assert 'aria-current="page">每日 3 条' in html
+    assert 'aria-current="page">每日判断' in html
     assert unknown.status_code == 404
 
 

@@ -158,19 +158,26 @@ def prepare_issue(issue, issues=None):
     for topic in row["topics"]:
         topic["timeline_count"] = len(build_topic_timeline(issues or [issue], topic.get("topic_id")))
 
-    readable_ids = {
-        str(source.get("source_id") or source.get("canonical_url") or "").strip()
+    original_source_ids = {
+        str(source.get("canonical_url") or source.get("source_id") or "").strip()
         for topic in row["topics"]
         for source in topic.get("sources") or []
-        if source.get("verification_status") == "readable"
-        and str(source.get("source_id") or source.get("canonical_url") or "").strip()
+        if str(source.get("canonical_url") or source.get("source_id") or "").strip()
     }
-    reviewed_at = str(row.get("revised_at") or row.get("published_at") or "").strip()
-    reviewed_time = reviewed_at[11:16] if len(reviewed_at) >= 16 else ""
-    row["judgment_metrics"] = {
-        "topic_count": len(row["topics"]),
-        "verified_source_count": len(readable_ids),
-        "reviewed_at": reviewed_at,
-        "reviewed_time": reviewed_time,
+    topic_ids = {
+        str(topic.get("topic_id") or "").strip()
+        for topic in row["topics"]
+        if str(topic.get("topic_id") or "").strip()
     }
+    updated_at = str(row.get("revised_at") or row.get("published_at") or "").strip()
+    metrics = {"final_judgment_count": len(row["topics"])}
+    if original_source_ids:
+        metrics["original_source_count"] = len(original_source_ids)
+    if topic_ids:
+        metrics["associated_topic_count"] = len(topic_ids)
+    if updated_at:
+        metrics["updated_at"] = updated_at
+        if len(updated_at) >= 16:
+            metrics["updated_time"] = updated_at[11:16]
+    row["judgment_metrics"] = metrics
     return row

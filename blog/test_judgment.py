@@ -110,15 +110,37 @@ def test_unknown_enum_codes_use_conservative_labels_and_never_crash():
     assert topic["sources"][0]["source_type_label"] == "来源类型未知"
 
 
-def test_issue_metrics_use_only_real_snapshot_values():
-    issue = _issue(sources=[_source("one", "Official"), _source("two", "Media")])
+def test_issue_metrics_use_deduplicated_real_snapshot_values():
+    issue = _issue(sources=[_source("one", "Official")])
+    second_topic = deepcopy(issue["topics"][0])
+    second_topic["topic_id"] = "topic-two"
+    second_topic["rank"] = 2
+    second_topic["sources"][0]["source_id"] = "another-id-for-the-same-url"
+    issue["topics"].append(second_topic)
     view = judgment.prepare_issue(issue, [issue])
     assert view["judgment_metrics"] == {
-        "topic_count": 1,
-        "verified_source_count": 2,
-        "reviewed_at": "2026-07-31T09:20:00+08:00",
-        "reviewed_time": "09:20",
+        "final_judgment_count": 2,
+        "original_source_count": 1,
+        "associated_topic_count": 2,
+        "updated_at": "2026-07-31T09:20:00+08:00",
+        "updated_time": "09:20",
     }
+
+
+def test_issue_metrics_omit_source_and_update_values_when_fields_are_missing():
+    issue = _issue()
+    issue["topics"][0]["sources"] = []
+    issue.pop("published_at")
+    issue.pop("revised_at")
+
+    metrics = judgment.prepare_issue(issue, [issue])["judgment_metrics"]
+
+    assert metrics == {
+        "final_judgment_count": 1,
+        "associated_topic_count": 1,
+    }
+    assert "original_source_count" not in metrics
+    assert "updated_at" not in metrics
 
 
 def test_timeline_links_only_exact_topic_id_and_is_newest_first():
