@@ -441,8 +441,11 @@ class DeploymentAssetTests(unittest.TestCase):
             stop_web = process_check + drained_window.index(
                 "sudo systemctl stop noisefilter"
             )
-            self.assertLess(maintenance, stop_nginx)
-            self.assertLess(stop_nginx, open_lock)
+            # Public routing must close before the maintenance marker is
+            # created.  A rolled-back legacy app does not understand the
+            # marker, so SIGKILL between those two commands must fail offline.
+            self.assertLess(stop_nginx, maintenance)
+            self.assertLess(maintenance, open_lock)
             self.assertLess(open_lock, acquire_lock)
             self.assertLess(acquire_lock, process_check)
             self.assertLess(process_check, stop_cron)
@@ -460,7 +463,7 @@ class DeploymentAssetTests(unittest.TestCase):
                 block.index("sudo rm -f /var/lib/noisefilter/maintenance"),
             )
 
-    def test_activation_brings_all_services_up_before_leaving_maintenance(self):
+    def test_activation_commits_before_reopening_public_routing(self):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
         routine = section(readme, "## Routine code update", "## Checks and logs")
         rollback = section(readme, "## Rollback")
@@ -483,20 +486,26 @@ class DeploymentAssetTests(unittest.TestCase):
             )
             health_check = block.rindex("grep -q '<title>\u964d\u566a'")
             start_cron = block.rindex("sudo systemctl start cron")
-            start_nginx = block.rindex("sudo systemctl start nginx")
+            active_private_services = block.rindex(
+                "sudo systemctl is-active cron noisefilter"
+            )
+            start_nginx = block.rindex("if ! sudo systemctl start nginx")
             active_services = block.rindex(
                 "sudo systemctl is-active cron nginx noisefilter"
             )
             unlock = block.rindex("flock -u 9")
+            disarm_failure_trap = block.rindex("trap - EXIT HUP INT TERM")
             self.assertLess(final_lock, activation_bypass)
             self.assertLess(activation_bypass, activation_lock)
             self.assertLess(activation_bypass, start_web)
             self.assertLess(start_web, health_check)
             self.assertLess(health_check, start_cron)
-            self.assertLess(start_cron, start_nginx)
+            self.assertLess(start_cron, active_private_services)
+            self.assertLess(active_private_services, remove_maintenance)
+            self.assertLess(remove_maintenance, disarm_failure_trap)
+            self.assertLess(disarm_failure_trap, start_nginx)
             self.assertLess(start_nginx, active_services)
-            self.assertLess(active_services, remove_maintenance)
-            self.assertLess(remove_maintenance, unlock)
+            self.assertLess(active_services, unlock)
             self.assertIn("trap", block[final_lock:unlock])
 
     def test_activation_failure_stops_services_before_releasing_locks(self):
