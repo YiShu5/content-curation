@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -386,6 +387,111 @@ def test_concurrent_job_updates_do_not_lose_another_job():
     print("✓ concurrent job updates preserve both records")
 
 
+def test_atomic_job_save_never_exposes_partial_json_to_readers():
+    old_jobs_path = jobs.JOBS_PATH
+    replace_ready = threading.Event()
+    allow_replace = threading.Event()
+    stop_readers = threading.Event()
+    invalid_reads = []
+    writer_errors = []
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            jobs.JOBS_PATH = Path(td) / "jobs.json"
+            old_snapshot = {
+                "yt:abcdefghijk": {
+                    "job_id": "yt:abcdefghijk",
+                    "status": "running",
+                    "payload": "old" * 1000,
+                }
+            }
+            new_snapshot = {
+                "yt:abcdefghijk": {
+                    "job_id": "yt:abcdefghijk",
+                    "status": "done",
+                    "payload": "new" * 1000,
+                }
+            }
+            jobs.JOBS_PATH.write_text(
+                json.dumps(old_snapshot, ensure_ascii=False), encoding="utf-8"
+            )
+            real_replace = os.replace
+
+            def paused_replace(source, destination):
+                assert Path(source).parent == jobs.JOBS_PATH.parent
+                assert Path(destination) == jobs.JOBS_PATH
+                replace_ready.set()
+                assert allow_replace.wait(timeout=3)
+                return real_replace(source, destination)
+
+            def writer():
+                try:
+                    jobs.save_jobs(new_snapshot)
+                except Exception as exc:
+                    writer_errors.append(exc)
+
+            def reader():
+                while not stop_readers.is_set():
+                    loaded = jobs.load_jobs()
+                    job = jobs.get_job("yt:abcdefghijk")
+                    if loaded != old_snapshot or job != old_snapshot["yt:abcdefghijk"]:
+                        invalid_reads.append((loaded, job))
+                        stop_readers.set()
+
+            with patch("ingest_jobs.os.replace", side_effect=paused_replace):
+                writer_thread = threading.Thread(target=writer)
+                writer_thread.start()
+                assert replace_ready.wait(timeout=1), "save_jobs did not use os.replace"
+                readers = [threading.Thread(target=reader) for _ in range(3)]
+                for thread in readers:
+                    thread.start()
+                time.sleep(0.15)
+                stop_readers.set()
+                for thread in readers:
+                    thread.join(timeout=2)
+                assert invalid_reads == [], invalid_reads[:1]
+                allow_replace.set()
+                writer_thread.join(timeout=3)
+
+            assert not writer_thread.is_alive()
+            assert writer_errors == []
+            assert jobs.load_jobs() == new_snapshot
+    finally:
+        allow_replace.set()
+        stop_readers.set()
+        jobs.JOBS_PATH = old_jobs_path
+    print("✓ readers only observe complete job-state snapshots")
+
+
+def test_atomic_job_save_cleans_temporary_file_when_replace_fails():
+    old_jobs_path = jobs.JOBS_PATH
+    replacement_source = []
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            jobs.JOBS_PATH = Path(td) / "jobs.json"
+            original = {"yt:abcdefghijk": {"status": "running"}}
+            jobs.JOBS_PATH.write_text(json.dumps(original), encoding="utf-8")
+
+            def fail_replace(source, destination):
+                replacement_source.append(Path(source))
+                assert Path(source).parent == jobs.JOBS_PATH.parent
+                assert Path(destination) == jobs.JOBS_PATH
+                raise OSError("replace failed")
+
+            with patch("ingest_jobs.os.replace", side_effect=fail_replace):
+                try:
+                    jobs.save_jobs({"yt:abcdefghijk": {"status": "done"}})
+                    raise AssertionError("replace failure was swallowed")
+                except OSError as exc:
+                    assert "replace failed" in str(exc)
+
+            assert len(replacement_source) == 1
+            assert not replacement_source[0].exists()
+            assert jobs.load_jobs() == original
+    finally:
+        jobs.JOBS_PATH = old_jobs_path
+    print("✓ failed atomic save removes its temporary file")
+
+
 def test_worker_holds_production_writer_lock_for_entire_pipeline():
     """Fetch and refresh must run under the same production writer flock."""
     old_jobs_path = jobs.JOBS_PATH
@@ -406,6 +512,7 @@ def test_worker_holds_production_writer_lock_for_entire_pipeline():
                 launch=False,
             )
             lock_observations = []
+            fetch_lock_fds = []
             refresh_lock_fds = []
 
             def fake_run(cmd, *, inherited_writer_fd=None):
@@ -419,6 +526,7 @@ def test_worker_holds_production_writer_lock_for_entire_pipeline():
                     lock_observations.append("held")
 
                 if any("fetch.py" in str(part) for part in cmd):
+                    fetch_lock_fds.append(inherited_writer_fd)
                     archive = jobs.ARCHIVE_ROOT / "complete"
                     archive.mkdir()
                     (archive / "metadata.json").write_text(
@@ -440,6 +548,9 @@ def test_worker_holds_production_writer_lock_for_entire_pipeline():
                 ingest_worker.main(job["job_id"])
 
             assert lock_observations == ["held", "held"], lock_observations
+            assert len(fetch_lock_fds) == 1
+            assert type(fetch_lock_fds[0]) is int
+            assert fetch_lock_fds[0] >= 0
             assert len(refresh_lock_fds) == 1
             assert type(refresh_lock_fds[0]) is int
             assert refresh_lock_fds[0] >= 0
@@ -449,6 +560,134 @@ def test_worker_holds_production_writer_lock_for_entire_pipeline():
         jobs.ARCHIVE_ROOT = old_archive_root
         jobs.JOBS_PATH = old_jobs_path
     print("✓ worker holds one production writer lock across fetch and refresh")
+
+
+def test_fetch_keeps_the_writer_lock_if_its_worker_is_sigkilled():
+    """The real fetch descendant must own the same OFD until it exits."""
+    worker = None
+    fetch_pid = None
+    writer_fd = None
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        state = root / "state"
+        state.mkdir()
+        lock_path = state / "write.lock"
+        lock_path.touch()
+        jobs_path = root / "jobs.json"
+        archive_root = root / "archive"
+        archive_root.mkdir()
+        fetch_pid_path = root / "fetch.pid"
+
+        python_path = root / ".venv" / "bin" / "python"
+        python_path.parent.mkdir(parents=True)
+        python_path.symlink_to(sys.executable)
+        scripts_dir = root / "scripts"
+        scripts_dir.mkdir()
+        (scripts_dir / "fetch.py").write_text(
+            """import os
+import time
+from pathlib import Path
+
+Path(os.environ["FETCH_PID_PATH"]).write_text(str(os.getpid()), encoding="utf-8")
+time.sleep(1.5)
+""",
+            encoding="utf-8",
+        )
+        jobs_path.write_text(
+            json.dumps({
+                "yt:abcdefghijk": {
+                    "job_id": "yt:abcdefghijk",
+                    "url": "https://www.youtube.com/watch?v=abcdefghijk",
+                    "status": "queued",
+                }
+            }),
+            encoding="utf-8",
+        )
+
+        worker_code = "\n".join([
+            "import sys",
+            "from pathlib import Path",
+            f"sys.path.insert(0, {str(Path(__file__).parent)!r})",
+            "import deploy_guard",
+            "import ingest_jobs as jobs",
+            "import ingest_worker",
+            "deploy_guard.APP_ROOT = deploy_guard.PRODUCTION_ROOT",
+            f"deploy_guard.STATE_DIR = Path({str(state)!r})",
+            f"jobs.JOBS_PATH = Path({str(jobs_path)!r})",
+            f"jobs.ARCHIVE_ROOT = Path({str(archive_root)!r})",
+            f"ingest_worker.ROOT = Path({str(root)!r})",
+            "ingest_worker.main('yt:abcdefghijk')",
+        ])
+        environment = os.environ.copy()
+        environment["FETCH_PID_PATH"] = str(fetch_pid_path)
+        writer_fd = os.open(lock_path, os.O_RDWR)
+        fcntl.flock(writer_fd, fcntl.LOCK_EX)
+        environment["NOISEFILTER_LOCK_HELD"] = "1"
+        environment["NOISEFILTER_LOCK_FD"] = str(writer_fd)
+
+        try:
+            worker = subprocess.Popen(
+                [sys.executable, "-c", worker_code],
+                env=environment,
+                pass_fds=(writer_fd,),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            # Only close our duplicate: worker/fetch must keep the shared OFD.
+            os.close(writer_fd)
+            writer_fd = None
+
+            deadline = time.monotonic() + 4
+            while not fetch_pid_path.exists() and time.monotonic() < deadline:
+                if worker.poll() is not None:
+                    raise AssertionError(
+                        f"worker exited before fetch started: {worker.stderr.read()}"
+                    )
+                time.sleep(0.02)
+            assert fetch_pid_path.exists(), "fetch descendant did not start"
+            fetch_pid = int(fetch_pid_path.read_text(encoding="utf-8"))
+
+            worker.kill()
+            worker.wait(timeout=3)
+            os.kill(fetch_pid, 0)
+
+            try:
+                with deploy_guard.production_writer_lock(
+                    app_root=deploy_guard.PRODUCTION_ROOT,
+                    state_dir=state,
+                ):
+                    raise AssertionError(
+                        "worker SIGKILL released the lock while fetch was alive"
+                    )
+            except deploy_guard.WriterUnavailable:
+                pass
+
+            deadline = time.monotonic() + 4
+            while True:
+                try:
+                    with deploy_guard.production_writer_lock(
+                        app_root=deploy_guard.PRODUCTION_ROOT,
+                        state_dir=state,
+                    ):
+                        fetch_pid = None
+                        break
+                except deploy_guard.WriterUnavailable:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("fetch exit did not release writer lock")
+                    time.sleep(0.05)
+        finally:
+            if writer_fd is not None:
+                os.close(writer_fd)
+            if worker is not None and worker.poll() is None:
+                worker.kill()
+                worker.wait(timeout=3)
+            if fetch_pid is not None:
+                try:
+                    os.kill(fetch_pid, 9)
+                except ProcessLookupError:
+                    pass
+    print("✓ fetch descendant retains writer lock across worker SIGKILL")
 
 
 def test_ingest_route_hands_its_locked_fd_to_the_worker_without_a_gap():
@@ -582,6 +821,96 @@ def test_failed_worker_launch_releases_the_request_writer_lock():
     print("✓ failed worker launch releases the request writer lock")
 
 
+def test_failed_worker_launch_marks_failed_and_can_be_retried():
+    old_jobs_path = jobs.JOBS_PATH
+    old_archive_root = jobs.ARCHIVE_ROOT
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            jobs.JOBS_PATH = root / "jobs.json"
+            jobs.ARCHIVE_ROOT = root / "archive"
+            jobs.ARCHIVE_ROOT.mkdir()
+            launched = SimpleNamespace(pid=12345)
+
+            with patch(
+                "ingest_jobs.subprocess.Popen",
+                side_effect=[OSError("cannot launch worker"), launched],
+            ) as popen:
+                try:
+                    jobs.start_job(
+                        "https://www.youtube.com/watch?v=abcdefghijk",
+                        "视频",
+                    )
+                    raise AssertionError("Popen failure was swallowed")
+                except OSError as exc:
+                    assert "cannot launch worker" in str(exc)
+
+                failed = jobs.get_job("yt:abcdefghijk")
+                assert failed["status"] == "failed", failed
+                assert failed["return_code"] == -1, failed
+                assert "cannot launch worker" in failed["message"], failed
+
+                retried = jobs.start_job(
+                    "https://www.youtube.com/watch?v=abcdefghijk",
+                    "视频",
+                )
+
+            assert retried["status"] == "queued", retried
+            assert popen.call_count == 2
+    finally:
+        jobs.ARCHIVE_ROOT = old_archive_root
+        jobs.JOBS_PATH = old_jobs_path
+    print("✓ failed launch is durable and the same job can be retried")
+
+
+def test_concurrent_starts_for_the_same_url_launch_only_one_worker():
+    old_jobs_path = jobs.JOBS_PATH
+    old_archive_root = jobs.ARCHIVE_ROOT
+    original_get_job = jobs.get_job
+    simultaneous_check = threading.Barrier(2)
+    results = []
+    errors = []
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            jobs.JOBS_PATH = root / "jobs.json"
+            jobs.ARCHIVE_ROOT = root / "archive"
+            jobs.ARCHIVE_ROOT.mkdir()
+
+            def race_get_job(job_id):
+                simultaneous_check.wait(timeout=3)
+                return original_get_job(job_id)
+
+            def start():
+                try:
+                    results.append(jobs.start_job(
+                        "https://www.youtube.com/watch?v=abcdefghijk",
+                        "视频",
+                    ))
+                except Exception as exc:
+                    errors.append(exc)
+
+            with patch.object(jobs, "get_job", side_effect=race_get_job), patch.object(
+                jobs, "launch_worker"
+            ) as launch_worker:
+                threads = [threading.Thread(target=start) for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=4)
+
+            assert all(not thread.is_alive() for thread in threads)
+            assert errors == []
+            assert len(results) == 2
+            assert all(result["status"] == "queued" for result in results)
+            assert launch_worker.call_count == 1
+    finally:
+        jobs.get_job = original_get_job
+        jobs.ARCHIVE_ROOT = old_archive_root
+        jobs.JOBS_PATH = old_jobs_path
+    print("✓ concurrent starts launch exactly one worker")
+
+
 def test_worker_refuses_maintenance_before_mutating_job_state():
     old_jobs_path = jobs.JOBS_PATH
     old_archive_root = jobs.ARCHIVE_ROOT
@@ -627,19 +956,69 @@ def test_worker_refuses_maintenance_before_mutating_job_state():
 
 
 def test_subprocess_receives_the_workers_existing_writer_lock():
-    completed = SimpleNamespace(returncode=0, stdout="ok", stderr="")
-    with patch("ingest_worker.subprocess.run", return_value=completed) as run:
+    process = SimpleNamespace(
+        pid=12345,
+        returncode=0,
+        communicate=lambda timeout=None: ("ok", ""),
+    )
+    with patch("ingest_worker.subprocess.Popen", return_value=process) as popen:
         result = ingest_worker._run(
             ["bash", str(ingest_worker.ROOT / "run.sh"), "refresh"],
             inherited_writer_fd=17,
         )
 
-    assert result is completed
-    kwargs = run.call_args.kwargs
+    assert result.returncode == 0
+    assert result.stdout == "ok"
+    kwargs = popen.call_args.kwargs
     assert kwargs["pass_fds"] == (17,)
     assert kwargs["env"]["NOISEFILTER_LOCK_HELD"] == "1"
     assert kwargs["env"]["NOISEFILTER_LOCK_FD"] == "17"
+    assert kwargs["start_new_session"] is True
     print("✓ refresh subprocess inherits the worker's existing writer lock")
+
+
+def test_worker_timeout_terminates_the_entire_subprocess_group():
+    grandchild_pid = None
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        pid_path = root / "grandchild.pid"
+        escaped_path = root / "grandchild-escaped"
+        grandchild_code = (
+            "import os, time; "
+            f"open({str(pid_path)!r}, 'w').write(str(os.getpid())); "
+            "time.sleep(0.7); "
+            f"open({str(escaped_path)!r}, 'w').write('escaped'); "
+            "time.sleep(10)"
+        )
+        parent_code = (
+            "import subprocess, sys, time; "
+            f"subprocess.Popen([sys.executable, '-c', {grandchild_code!r}], "
+            "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            "time.sleep(10)"
+        )
+        try:
+            try:
+                ingest_worker._run(
+                    [sys.executable, "-c", parent_code], timeout=0.2
+                )
+                raise AssertionError("timed out process returned normally")
+            except subprocess.TimeoutExpired:
+                pass
+
+            deadline = time.monotonic() + 1
+            while not pid_path.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            if pid_path.exists():
+                grandchild_pid = int(pid_path.read_text(encoding="utf-8"))
+            time.sleep(0.8)
+            assert not escaped_path.exists(), "grandchild survived the worker timeout"
+        finally:
+            if grandchild_pid is not None:
+                try:
+                    os.kill(grandchild_pid, 9)
+                except ProcessLookupError:
+                    pass
+    print("✓ worker timeout kills the complete subprocess group")
 
 
 def test_run_sh_accepts_an_inherited_writer_lock_on_a_dynamic_fd():

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -61,20 +62,41 @@ def job_state_lock():
 
 def save_jobs(jobs):
     JOBS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    JOBS_PATH.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+    descriptor, temp_name = tempfile.mkstemp(
+        prefix=f".{JOBS_PATH.name}.",
+        suffix=".tmp",
+        dir=JOBS_PATH.parent,
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            descriptor = None
+            handle.write(json.dumps(jobs, ensure_ascii=False, indent=2))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, JOBS_PATH)
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        temp_path.unlink(missing_ok=True)
 
 
 def get_job(job_id):
     return load_jobs().get(str(job_id or ""))
 
 
+def _update_job_unlocked(jobs, job_id, **patch):
+    job = dict(jobs.get(job_id) or {"job_id": job_id, "created_at": now_str()})
+    job.update(patch)
+    job["updated_at"] = now_str()
+    jobs[job_id] = job
+    return job
+
+
 def update_job(job_id, **patch):
     with job_state_lock():
         jobs = load_jobs()
-        job = dict(jobs.get(job_id) or {"job_id": job_id, "created_at": now_str()})
-        job.update(patch)
-        job["updated_at"] = now_str()
-        jobs[job_id] = job
+        job = _update_job_unlocked(jobs, job_id, **patch)
         save_jobs(jobs)
     return job
 
@@ -139,19 +161,36 @@ def start_job(url, title="", launch=True):
             record_id=archive_record_id(existing_archive) or video_id_from_key(job_id),
             return_code=0,
         )
-    current = get_job(job_id)
-    if current and current.get("status") in {"queued", "running"}:
-        return current
-    job = update_job(
-        job_id,
-        url=url,
-        title=title,
-        status="queued",
-        message="已提交",
-        archive_dir="",
-        record_id="",  # 清掉历史 done 残留，防止失败态透传旧链接
-        return_code=None,
-    )
-    if launch:
-        launch_worker(job_id)
-    return job
+    with job_state_lock():
+        all_jobs = load_jobs()
+        current = all_jobs.get(job_id)
+        if current and current.get("status") in {"queued", "running"}:
+            return current
+        job = _update_job_unlocked(
+            all_jobs,
+            job_id,
+            url=url,
+            title=title,
+            status="queued",
+            message="已提交",
+            archive_dir="",
+            record_id="",  # 清掉历史 done 残留，防止失败态透传旧链接
+            return_code=None,
+        )
+        save_jobs(all_jobs)
+        if launch:
+            try:
+                launch_worker(job_id)
+            except Exception as exc:
+                _update_job_unlocked(
+                    all_jobs,
+                    job_id,
+                    status="failed",
+                    message=(
+                        f"启动入库任务失败：{type(exc).__name__}: {exc}"
+                    )[:500],
+                    return_code=-1,
+                )
+                save_jobs(all_jobs)
+                raise
+        return job

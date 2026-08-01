@@ -4,6 +4,7 @@ Run: blog/.venv/bin/python blog/ingest_worker.py yt:VIDEO_ID
 """
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -15,14 +16,15 @@ import ingest_jobs as jobs
 ROOT = Path(__file__).parent.parent
 
 
-def _run(cmd, *, inherited_writer_fd=None):
+def _run(cmd, *, inherited_writer_fd=None, timeout=1800):
     options = {
         "cwd": str(ROOT),
-        "capture_output": True,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
-        "timeout": 1800,
+        "start_new_session": True,
     }
     if type(inherited_writer_fd) is int:
         environment = os.environ.copy()
@@ -30,7 +32,27 @@ def _run(cmd, *, inherited_writer_fd=None):
         environment["NOISEFILTER_LOCK_FD"] = str(inherited_writer_fd)
         options["env"] = environment
         options["pass_fds"] = (inherited_writer_fd,)
-    return subprocess.run(cmd, **options)
+    process = subprocess.Popen(cmd, **options)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = process.communicate()
+        raise subprocess.TimeoutExpired(
+            cmd=cmd,
+            timeout=timeout,
+            output=stdout,
+            stderr=stderr,
+        )
+    return subprocess.CompletedProcess(
+        cmd,
+        process.returncode,
+        stdout=stdout,
+        stderr=stderr,
+    )
 
 
 def main(job_id):
@@ -52,7 +74,10 @@ def main(job_id):
 
 def run_pipeline(job_id, url, *, writer_fd=False):
     fetch_cmd = [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "fetch.py"), "--url", url]
-    fetch = _run(fetch_cmd)
+    if type(writer_fd) is int:
+        fetch = _run(fetch_cmd, inherited_writer_fd=writer_fd)
+    else:
+        fetch = _run(fetch_cmd)
     if fetch.returncode != 0:
         detail = ((fetch.stderr or "") + "\n" + (fetch.stdout or "")).strip()[-500:]
         jobs.update_job(job_id, status="failed", message=f"入库失败：{detail}", return_code=fetch.returncode)
