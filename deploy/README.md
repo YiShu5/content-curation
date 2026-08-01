@@ -310,8 +310,6 @@ activation_failed() {
   sudo systemctl stop nginx || true
   sudo systemctl stop cron || true
   sudo systemctl stop noisefilter || true
-  flock -u 8 || true
-  exec 8>&-
   sudo rm -f /run/noisefilter/activation.lock
   flock -u 9 || true
   exec 9>&-
@@ -323,10 +321,8 @@ sudo test -e /var/lib/noisefilter/maintenance
 trap 'activation_failed $?' EXIT
 trap 'activation_failed 130' HUP INT TERM
 sudo install -d -o root -g root -m 0755 /run/noisefilter
-sudo install -m 0644 -o root -g root /dev/null /run/noisefilter/activation.lock
-exec 8</run/noisefilter/activation.lock
-flock -x 8
-sudo systemctl start noisefilter || activation_failed
+sudo install -m 0600 -o root -g root /dev/null /run/noisefilter/activation.lock
+sudo flock -x /run/noisefilter/activation.lock systemctl start noisefilter || activation_failed
 sudo systemctl is-active noisefilter || activation_failed
 if ! curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 8 -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-release-home.html \
   || ! grep -q '<title>降噪' /tmp/noisefilter-release-home.html; then
@@ -346,8 +342,6 @@ if ! sudo systemctl start nginx \
   printf 'Activation committed, but public Nginx/TLS or service health failed; the deployment mutex is retained for audit.\n' >&2
   exit 1
 fi
-flock -u 8
-exec 8>&-
 sudo rm -f /run/noisefilter/activation.lock
 flock -u 9
 exec 9>&-
@@ -363,19 +357,23 @@ unset DEPLOY_TOKEN
 
 The persistent marker remains present throughout Web health checks and until
 Web and cron are confirmed active. Removing it is the activation commit point.
-After that commit the failure trap is disarmed, then public Nginx starts and is
-checked while both activation locks are still held. The locks are released only
-after routing is healthy. This preserves the security boundary for legacy
+The service start itself runs under a root-owned, mode `0600` activation flock;
+the systemd `ExecCondition=+...` guard runs as root and authenticates that file's
+owner, mode, link count, and protected runtime directory before accepting the
+flock. After the commit the failure trap is disarmed, then public Nginx starts
+and is checked while the writer lock and persistent deployment mutex remain
+held. Those locks are released only after routing is healthy. This preserves
+the security boundary for legacy
 rollback targets that do not implement the application guard. A SIGKILL in the
 short post-commit window can leave public routing offline, never writable under
 maintenance. The local TLS probe uses `--resolve` so it traverses Nginx with the
 real hostname and certificate without depending on public DNS. If that probe or
 any prior stage fails, do not release the persistent deployment mutex; audit and
 recover it using the procedure below.
-Before the commit, the guarded unit starts only while the activation shell holds
-a root-created lock under `/run`; a stale file is not enough. Any pre-commit
+Before the commit, the guarded unit starts only while root `flock` holds the
+authenticated file under `/run`; a stale file is not enough. Any pre-commit
 failure restores maintenance and stops Nginx, cron, and Web before releasing
-either lock.
+the writer lock.
 
 ## Checks and logs
 
@@ -547,8 +545,6 @@ activation_failed() {
   sudo systemctl stop nginx || true
   sudo systemctl stop cron || true
   sudo systemctl stop noisefilter || true
-  flock -u 8 || true
-  exec 8>&-
   sudo rm -f /run/noisefilter/activation.lock
   flock -u 9 || true
   exec 9>&-
@@ -604,10 +600,8 @@ sudo test -e /var/lib/noisefilter/maintenance
 trap 'activation_failed $?' EXIT
 trap 'activation_failed 130' HUP INT TERM
 sudo install -d -o root -g root -m 0755 /run/noisefilter
-sudo install -m 0644 -o root -g root /dev/null /run/noisefilter/activation.lock
-exec 8</run/noisefilter/activation.lock
-flock -x 8
-sudo systemctl restart noisefilter || activation_failed
+sudo install -m 0600 -o root -g root /dev/null /run/noisefilter/activation.lock
+sudo flock -x /run/noisefilter/activation.lock systemctl restart noisefilter || activation_failed
 sudo systemctl is-active noisefilter || activation_failed
 if ! curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 8 -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-rollback-home.html \
   || ! grep -q '<title>降噪' /tmp/noisefilter-rollback-home.html; then
@@ -627,8 +621,6 @@ if ! sudo systemctl start nginx \
   printf 'Rollback committed, but public Nginx/TLS or service health failed; the deployment mutex is retained for audit.\n' >&2
   exit 1
 fi
-flock -u 8
-exec 8>&-
 sudo rm -f /run/noisefilter/activation.lock
 flock -u 9
 exec 9>&-

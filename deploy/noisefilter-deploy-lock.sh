@@ -91,7 +91,8 @@ read_candidate() {
     *[!0-9a-f]*|'') unavailable ;;
   esac
   [ "${#candidate}" -eq 64 ] || unavailable
-  if IFS= read -r _unexpected_input; then
+  _unexpected_input=""
+  if IFS= read -r _unexpected_input || [ -n "$_unexpected_input" ]; then
     unavailable
   fi
 }

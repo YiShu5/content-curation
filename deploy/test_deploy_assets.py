@@ -90,6 +90,38 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn("--bind 127.0.0.1:5055", unit)
         self.assertNotIn("--bind 0.0.0.0", unit)
 
+    def test_activation_guard_is_root_authenticated(self):
+        drop_in = (DEPLOY / "noisefilter-maintenance.conf").read_text(
+            encoding="utf-8"
+        )
+        guard = (DEPLOY / "noisefilter-start-guard.sh").read_text(
+            encoding="utf-8"
+        )
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        rollback = section(readme, "## Rollback")
+
+        self.assertIn(
+            "ExecCondition=+/usr/local/sbin/noisefilter-start-guard",
+            drop_in,
+        )
+        self.assertIn("ROOT_UID=0", guard)
+        self.assertIn("ROOT_GID=0", guard)
+        self.assertIn('mode "$ACTIVATION_LOCK" 600', guard)
+        self.assertIn('links "$ACTIVATION_LOCK"', guard)
+        for block in (routine, rollback):
+            self.assertIn(
+                "sudo install -m 0600 -o root -g root /dev/null "
+                "/run/noisefilter/activation.lock",
+                block,
+            )
+            self.assertRegex(
+                block,
+                r"sudo flock -x /run/noisefilter/activation\.lock "
+                r"systemctl (?:start|restart) noisefilter",
+            )
+            self.assertNotIn("exec 8</run/noisefilter/activation.lock", block)
+
     def test_stable_control_plane_survives_code_rollback(self):
         unit = (DEPLOY / "noisefilter.service").read_text(encoding="utf-8")
         drop_in = (DEPLOY / "noisefilter-maintenance.conf").read_text(
@@ -105,7 +137,7 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertNotIn("StateDirectory=", unit)
         self.assertNotIn("ConditionPathExists", unit)
         self.assertIn(
-            "ExecCondition=/usr/local/sbin/noisefilter-start-guard", drop_in
+            "ExecCondition=+/usr/local/sbin/noisefilter-start-guard", drop_in
         )
         self.assertIn(
             "/etc/systemd/system/noisefilter.service.d/10-maintenance.conf",
@@ -235,6 +267,13 @@ class DeploymentAssetTests(unittest.TestCase):
                 owner.read_bytes(),
             )
             wrong = "0" * 64 if token != "0" * 64 else "1" * 64
+            unterminated_extra = subprocess.run(
+                [helper, "assert"], input=token + "\nextra", text=True,
+                capture_output=True, check=False,
+            )
+            self.assertEqual(
+                unterminated_extra.returncode, 75, unterminated_extra.stderr
+            )
             invalid_tokens = (wrong, "", "g" * 64, "1" * 65, wrong + "\nextra")
             for action, candidate in (
                 (action, candidate)
@@ -345,7 +384,7 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertRegex(
             drop_in,
             r"(?m)^\[Service\]\nStateDirectory=[ \t]*\n"
-            r"ExecCondition=/usr/local/sbin/noisefilter-start-guard$",
+            r"ExecCondition=\+/usr/local/sbin/noisefilter-start-guard$",
         )
 
     def test_stable_start_guard_requires_lock_and_rejects_rebooted_maintenance(self):
@@ -359,8 +398,9 @@ class DeploymentAssetTests(unittest.TestCase):
                 script,
                 {
                     'STATE_DIR="/var/lib/noisefilter"': f'STATE_DIR="{state}"',
-                    'ACTIVATION_LOCK="/run/noisefilter/activation.lock"':
-                        f'ACTIVATION_LOCK="{runtime / "activation.lock"}"',
+                    'RUNTIME_DIR="/run/noisefilter"': f'RUNTIME_DIR="{runtime}"',
+                    "ROOT_UID=0": f"ROOT_UID={os.geteuid()}",
+                    "ROOT_GID=0": f"ROOT_GID={os.getegid()}",
                 },
             )
             environment = flock_test_environment(root)
@@ -380,12 +420,42 @@ class DeploymentAssetTests(unittest.TestCase):
             runtime.mkdir()
             activation_lock = runtime / "activation.lock"
             activation_lock.touch()
+            activation_lock.chmod(0o600)
             self.assertNotEqual(start_guard_status(), 0)
             with activation_lock.open("a+") as held:
                 fcntl.flock(held.fileno(), fcntl.LOCK_EX)
                 self.assertEqual(start_guard_status(), 0)
                 fcntl.flock(held.fileno(), fcntl.LOCK_UN)
             self.assertNotEqual(start_guard_status(), 0)
+
+            activation_lock.chmod(0o644)
+            with activation_lock.open("a+") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                self.assertNotEqual(start_guard_status(), 0)
+            activation_lock.chmod(0o600)
+
+            hardlink = runtime / "activation.hardlink"
+            os.link(activation_lock, hardlink)
+            with activation_lock.open("a+") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                self.assertNotEqual(start_guard_status(), 0)
+            hardlink.unlink()
+
+            activation_lock.unlink()
+            target = runtime / "activation.target"
+            target.touch(mode=0o600)
+            activation_lock.symlink_to(target)
+            with target.open("a+") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                self.assertNotEqual(start_guard_status(), 0)
+            activation_lock.unlink()
+            target.rename(activation_lock)
+
+            runtime.chmod(0o777)
+            with activation_lock.open("a+") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                self.assertNotEqual(start_guard_status(), 0)
+            runtime.chmod(0o755)
             activation_lock.unlink()
             runtime.rmdir()
             self.assertNotEqual(start_guard_status(), 0)
@@ -571,7 +641,11 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn("post-rollback-safety", readme)
         self.assertIn("daily_issues.tar.gz", readme)
         self.assertIn("Never perform a code-only rollback", readme)
-        self.assertIn("sudo systemctl restart noisefilter", readme)
+        self.assertIn(
+            "sudo flock -x /run/noisefilter/activation.lock "
+            "systemctl restart noisefilter",
+            readme,
+        )
 
     def test_code_sync_and_restore_preserve_all_runtime_directories(self):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
@@ -663,18 +737,18 @@ class DeploymentAssetTests(unittest.TestCase):
         for block in (routine, rollback):
             final_lock = block.rindex("exec 9>>/var/lib/noisefilter/write.lock")
             activation_bypass = block.rindex(
-                "sudo install -m 0644 -o root -g root /dev/null "
+                "sudo install -m 0600 -o root -g root /dev/null "
                 "/run/noisefilter/activation.lock"
             )
             activation_lock = block.rindex(
-                "exec 8</run/noisefilter/activation.lock"
+                "sudo flock -x /run/noisefilter/activation.lock systemctl"
             )
             remove_maintenance = block.rindex(
                 "sudo rm -f /var/lib/noisefilter/maintenance"
             )
             start_web = max(
-                block.rfind("sudo systemctl start noisefilter"),
-                block.rfind("sudo systemctl restart noisefilter"),
+                block.rfind("systemctl start noisefilter"),
+                block.rfind("systemctl restart noisefilter"),
             )
             start_cron = block.rindex("sudo systemctl start cron")
             private_health_check = block.index(
@@ -724,17 +798,15 @@ class DeploymentAssetTests(unittest.TestCase):
             stop_nginx = failure.index("sudo systemctl stop nginx")
             stop_cron = failure.index("sudo systemctl stop cron")
             stop_web = failure.index("sudo systemctl stop noisefilter")
-            unlock_activation = failure.index("flock -u 8")
             remove_activation = failure.index(
                 "sudo rm -f /run/noisefilter/activation.lock"
             )
             unlock_writer = failure.index("flock -u 9")
-            self.assertLess(stop_nginx, unlock_activation)
-            self.assertLess(stop_cron, unlock_activation)
-            self.assertLess(stop_web, unlock_activation)
-            self.assertLess(unlock_activation, remove_activation)
+            self.assertLess(stop_nginx, remove_activation)
+            self.assertLess(stop_cron, remove_activation)
+            self.assertLess(stop_web, remove_activation)
             self.assertLess(remove_activation, unlock_writer)
-            self.assertIn("flock -u 8", failure)
+            self.assertNotIn("flock -u 8", failure)
             self.assertIn("sudo rm -f /run/noisefilter/activation.lock", failure)
             self.assertIn("sudo systemctl stop cron", failure)
 
