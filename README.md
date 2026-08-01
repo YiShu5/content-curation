@@ -197,6 +197,13 @@ python app.py
 - `/search`：问降噪，一句话语义检索；问答模式会列出可点击的真实引用
 - 管理员在右上角手动发布或修订；普通读者看不到管理操作；管理员还可一键「导出小红书」图组 + 文案
 
+新内容若已经人工确认属于一个持续事件，在跑 `signals` 前把该事件的 canonical
+`topic_id` 与其**主来源精确 URL**写入 `config/topic-identities.json`。程序只认这份本地
+配置经过规范化后的 URL，不读取标题相似度，也不信任资讯源或模型携带的
+`canonical_topic_id`。主来源未配置、配置无效或同一 URL 存在冲突时，仍按该主来源生成
+独立 ID；宁可少关联，不误合并。历史已发布快照仍只通过
+`config/topic-overrides.json` 在展示层关联，两份配置都不会回写快照。
+
 实时 `today_signal.json` 只提供发布草稿。公开首页只读取已发布快照，不会随缓存自动漂移。
 
 生产环境已部署在 [yishucc.top](https://yishucc.top)。腾讯云服务器的首次安装、日常更新、日志检查和回滚步骤见 [部署说明](deploy/README.md)。

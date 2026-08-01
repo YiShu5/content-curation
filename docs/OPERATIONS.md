@@ -77,6 +77,13 @@ Web 服务另由 `/etc/systemd/system/noisefilter.service.d/10-maintenance.conf`
 **不达标宁可不发**（当天空刊，首页显示上一期为"最新一期"）。发布后可随时在
 `/admin/login` 登录做修订（修订历史公开可查）。幂等：当日已发布则跳过，cron 重跑安全。
 
+跨日持续事件必须在生成草稿前人工确认：编辑 `config/topic-identities.json`，在同一
+`topic_id` 下列出每次可能成为主来源的精确公开 URL。URL 会先去掉 `www`、跟踪参数和
+片段再匹配；同一个规范化 URL 若被配置到两个 topic，整条映射会被保守丢弃。系统不按
+标题模糊合并、不让模型指定 topic，也不会把只出现在次要来源上的映射传给未确认的主来源。
+改完先运行 `blog/.venv/bin/python blog/test_topic_drafts.py`，再跑 `./run.sh signals`。
+历史已发布数据继续用 `config/topic-overrides.json` 仅在展示层关联，禁止回写快照。
+
 期刊级可选字段（2026-07-19 起，空值省略键）：**今日主线**（主编 LLM 跨主题一句定调，
 可空可改，进首页副标题位、分享文本和飞书通知）；**主编手记**（纯人工字段，机器路径
 永不写入——早上读完简报后在 admin 修订里补写，页面带「人工撰写」标记，这是全站唯一

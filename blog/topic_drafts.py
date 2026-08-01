@@ -1,7 +1,9 @@
 """Deterministic event-topic draft normalization."""
 
 import hashlib
+import json
 import re
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from daily_issues import (
@@ -12,6 +14,12 @@ from daily_issues import (
 
 
 DROP_QUERY_KEYS = {"fbclid", "gclid", "ref", "source"}
+TOPIC_IDENTITIES_PATH = (
+    Path(__file__).parent.parent / "config" / "topic-identities.json"
+)
+_TOPIC_ID_PATTERN = re.compile(r"^topic-[A-Za-z0-9._:-]{1,90}$")
+
+
 def _safe_int(value, default=0):
     try:
         return int(value or 0)
@@ -50,6 +58,43 @@ def canonicalize_url(value):
         parsed.scheme.lower(), host, parsed.path.rstrip("/") or "/",
         urlencode(query), "",
     ))
+
+
+def load_topic_identities(path=None):
+    """Load human-confirmed exact source URL to canonical topic assignments."""
+    try:
+        payload = json.loads(
+            Path(path or TOPIC_IDENTITIES_PATH).read_text(encoding="utf-8")
+        )
+    except (OSError, TypeError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return {}
+    topics = payload.get("topics")
+    if not isinstance(topics, list):
+        return {}
+
+    identities = {}
+    conflicts = set()
+    for topic in topics:
+        if not isinstance(topic, dict):
+            continue
+        topic_id = str(topic.get("topic_id") or "").strip()
+        source_urls = topic.get("source_urls")
+        if not _TOPIC_ID_PATTERN.fullmatch(topic_id) or not isinstance(source_urls, list):
+            continue
+        for raw_url in source_urls:
+            canonical_url = canonicalize_url(raw_url)
+            if not canonical_url:
+                continue
+            previous = identities.get(canonical_url)
+            if previous and previous != topic_id:
+                conflicts.add(canonical_url)
+            else:
+                identities[canonical_url] = topic_id
+    for canonical_url in conflicts:
+        identities.pop(canonical_url, None)
+    return identities
 
 
 def _publisher_key(item, canonical_url):
@@ -157,14 +202,23 @@ def _preferred_source(sources):
     )[0]
 
 
-def _topic_id(sources):
+def _topic_id(sources, topic_identities):
     primary = _preferred_source(sources)
+    confirmed = str(
+        topic_identities.get(primary.get("canonical_url")) or ""
+    ).strip()
+    if _TOPIC_ID_PATTERN.fullmatch(confirmed):
+        return confirmed
     digest = hashlib.sha1(primary["canonical_url"].encode("utf-8")).hexdigest()[:12]
     return "topic-" + digest
 
 
-def build_clusters(items, raw_clusters):
+def build_clusters(items, raw_clusters, topic_identities=None):
     items = list(items or [])
+    if topic_identities is None:
+        topic_identities = load_topic_identities()
+    if not isinstance(topic_identities, dict):
+        topic_identities = {}
     normalized = [normalize_source_item(item) for item in items]
     claimed = set()
     clusters = []
@@ -192,7 +246,7 @@ def build_clusters(items, raw_clusters):
                 if normalized[idx]["canonical_url"] == primary_source["canonical_url"]
             )
             clusters.append({
-                "topic_id": _topic_id(sources),
+                "topic_id": _topic_id(sources, topic_identities),
                 "member_indices": members,
                 "sources": sources,
                 "primary_item": primary_item,
@@ -200,7 +254,7 @@ def build_clusters(items, raw_clusters):
     for idx, source in enumerate(normalized):
         if idx not in claimed and source:
             clusters.append({
-                "topic_id": _topic_id([source]),
+                "topic_id": _topic_id([source], topic_identities),
                 "member_indices": [idx],
                 "sources": [source],
                 "primary_item": items[idx],

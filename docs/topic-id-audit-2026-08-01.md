@@ -24,7 +24,9 @@
 
 - 稳定键采用 `<issue_date>:<topic_id>`，不依赖列表下标。
 - override 只作用于展示与时间线聚合，不回写已发布 JSON。
-- 新内容只使用规范化主来源 URL 的确定性哈希；忽略外部数据携带的
-  `canonical_topic_id`，不让模型或远程资讯源指定事件身份。
+- 新内容先查 `config/topic-identities.json` 中人工确认的“精确规范化主来源 URL →
+  canonical topic”归属；只有当前主来源本身命中且配置无冲突时才复用 canonical ID。
+  未命中时才使用规范化主来源 URL 的确定性哈希并保持独立。外部数据携带的
+  `canonical_topic_id` 始终忽略，不让模型或远程资讯源指定事件身份。
 - 后续若发现新的跨 ID 重复事件，必须人工核对事件事实与依据后再增加映射。
   无法确认时保持独立。

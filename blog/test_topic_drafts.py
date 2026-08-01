@@ -3,6 +3,12 @@
 Run: blog/.venv/bin/python blog/test_topic_drafts.py
 """
 
+import json
+import tempfile
+from pathlib import Path
+
+import topic_drafts
+
 from topic_drafts import (
     build_clusters,
     build_daily_draft,
@@ -149,6 +155,139 @@ def test_external_canonical_topic_id_cannot_override_local_identity():
     assert hostile[0]["topic_id"] == ordinary[0]["topic_id"]
     assert hostile[0]["topic_id"].startswith("topic-")
     assert hostile[0]["topic_id"] != forced
+
+
+def test_manual_identity_config_reuses_canonical_topic_across_new_source_urls():
+    canonical_topic_id = "topic-openai-model-release"
+    previous_path = getattr(topic_drafts, "TOPIC_IDENTITIES_PATH", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        identity_path = Path(tmp) / "topic-identities.json"
+        identity_path.write_text(json.dumps({
+            "version": 1,
+            "topics": [{
+                "topic_id": canonical_topic_id,
+                "source_urls": [
+                    "https://official.test/releases/model-v1",
+                    "https://official.test/news/model-v1-general-availability",
+                ],
+            }],
+        }), encoding="utf-8")
+        topic_drafts.TOPIC_IDENTITIES_PATH = identity_path
+        try:
+            announcement = build_clusters(
+                [item(
+                    "Model V1 announced",
+                    "https://official.test/releases/model-v1",
+                    "Official",
+                    is_primary=True,
+                )],
+                [{"member_indices": [1]}],
+            )[0]
+            general_availability = build_clusters(
+                [item(
+                    "Model V1 generally available",
+                    "https://official.test/news/model-v1-general-availability",
+                    "Official",
+                    is_primary=True,
+                )],
+                [{"member_indices": [1]}],
+            )[0]
+        finally:
+            if previous_path is None:
+                delattr(topic_drafts, "TOPIC_IDENTITIES_PATH")
+            else:
+                topic_drafts.TOPIC_IDENTITIES_PATH = previous_path
+
+    assert announcement["topic_id"] == canonical_topic_id
+    assert general_availability["topic_id"] == canonical_topic_id
+
+
+def test_conflicting_identity_is_ignored_and_similar_unconfirmed_titles_stay_separate():
+    with tempfile.TemporaryDirectory() as tmp:
+        identity_path = Path(tmp) / "topic-identities.json"
+        identity_path.write_text(json.dumps({
+            "version": 1,
+            "topics": [
+                {
+                    "topic_id": "topic-first-confirmation",
+                    "source_urls": [
+                        "https://official.test/release?utm_source=first",
+                    ],
+                },
+                {
+                    "topic_id": "topic-conflicting-confirmation",
+                    "source_urls": ["https://official.test/release"],
+                },
+            ],
+        }), encoding="utf-8")
+        identities = topic_drafts.load_topic_identities(identity_path)
+
+    assert "https://official.test/release" not in identities
+
+    first = build_clusters(
+        [item("Same model update", "https://one.test/report", "One")],
+        [{"member_indices": [1]}],
+        topic_identities=identities,
+    )[0]
+    second = build_clusters(
+        [item("Same model update", "https://two.test/report", "Two")],
+        [{"member_indices": [1]}],
+        topic_identities=identities,
+    )[0]
+    assert first["topic_id"] != second["topic_id"]
+
+
+def test_unconfirmed_primary_does_not_inherit_secondary_source_identity():
+    confirmed_topic_id = "topic-confirmed-release"
+    primary_url = "https://official.test/new-primary"
+    secondary_url = "https://media.test/known-coverage"
+    cluster = build_clusters(
+        [
+            item(
+                "New primary report",
+                primary_url,
+                "Official",
+                score=100,
+                is_primary=True,
+            ),
+            item("Known coverage", secondary_url, "Media", score=90),
+        ],
+        [{"member_indices": [1, 2]}],
+        topic_identities={secondary_url: confirmed_topic_id},
+    )[0]
+
+    assert cluster["topic_id"] != confirmed_topic_id
+
+
+def test_identity_config_accepts_only_valid_exact_url_assignments():
+    with tempfile.TemporaryDirectory() as tmp:
+        identity_path = Path(tmp) / "topic-identities.json"
+        identity_path.write_text(json.dumps({
+            "version": 1,
+            "topics": [
+                {
+                    "topic_id": "topic-confirmed-release",
+                    "source_urls": [
+                        "https://www.official.test/release/?utm_source=editor",
+                        "javascript:alert(1)",
+                    ],
+                },
+                {
+                    "topic_id": "not-a-topic-id",
+                    "source_urls": ["https://invalid.test/release"],
+                },
+                {
+                    "topic_id": "topic-invalid-shape",
+                    "source_urls": "https://invalid.test/not-a-list",
+                },
+            ],
+        }), encoding="utf-8")
+
+        identities = topic_drafts.load_topic_identities(identity_path)
+
+    assert identities == {
+        "https://official.test/release": "topic-confirmed-release",
+    }
 
 
 def test_duplicate_model_cluster_selection_is_ignored_and_reranked():
@@ -358,6 +497,10 @@ if __name__ == "__main__":
     test_llm_source_count_is_ignored_and_rank_is_contiguous()
     test_topic_id_is_stable_when_cluster_input_order_changes()
     test_external_canonical_topic_id_cannot_override_local_identity()
+    test_manual_identity_config_reuses_canonical_topic_across_new_source_urls()
+    test_conflicting_identity_is_ignored_and_similar_unconfirmed_titles_stay_separate()
+    test_unconfirmed_primary_does_not_inherit_secondary_source_identity()
+    test_identity_config_accepts_only_valid_exact_url_assignments()
     test_duplicate_model_cluster_selection_is_ignored_and_reranked()
     test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster()
     test_attention_split_is_disjoint_and_uses_supported_statuses()
