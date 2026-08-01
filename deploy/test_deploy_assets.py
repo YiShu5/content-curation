@@ -38,7 +38,8 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn("--exclude '.git'", readme)
         self.assertIn("--exclude 'archive/'", readme)
         self.assertIn("--exclude 'blog/data/'", readme)
-        self.assertIn("rg -q '<title>\u964d\u566a", readme)
+        self.assertIn("grep -q '<title>\u964d\u566a", readme)
+        self.assertNotIn("rg -q", readme)
         self.assertIn("curl --noproxy '*' --max-time 45 -fsS http://81.70.235.230/", readme)
 
     def test_production_timezone_matches_operations_contract(self):
@@ -126,6 +127,15 @@ class DeploymentAssetTests(unittest.TestCase):
         routine = section(readme, "## Routine code update", "## Checks and logs")
         rollback = section(readme, "## Rollback")
         for block in (routine, rollback):
+            existence_check = block.index(
+                "sudo test -e /var/lock/noisefilter-write.lock ||"
+            )
+            create_lock = block.index(
+                "sudo install -m 0660 -o ubuntu -g ubuntu /dev/null "
+                "/var/lock/noisefilter-write.lock"
+            )
+            self.assertLess(existence_check, create_lock)
+            self.assertIn("pgrep -u ubuntu -f '[r]un\\.sh( |$)'", block)
             stop_web = block.index("sudo systemctl stop noisefilter")
             stop_cron = block.index("sudo systemctl stop cron")
             process_check = block.index("pgrep")
@@ -135,10 +145,29 @@ class DeploymentAssetTests(unittest.TestCase):
             self.assertLess(process_check, first_backup)
             self.assertIn("sudo systemctl start cron", block)
             self.assertGreaterEqual(block.count("sudo systemctl stop noisefilter"), 2)
+            self.assertIn("flock -u 9", block)
+            self.assertIn("exec 9>&-", block)
+            self.assertLess(block.index("flock -u 9"), block.index("sudo systemctl start cron"))
             self.assertLess(
                 block.index("health check failed"),
                 block.index("sudo rm -f /var/lock/noisefilter-maintenance"),
             )
+
+    def test_required_release_commands_are_provisioned_and_preflighted(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        install_line = next(
+            line for line in readme.splitlines() if "apt-get install -y" in line
+        )
+        self.assertIn("curl", install_line)
+        self.assertIn("procps", install_line)
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        rollback = section(readme, "## Rollback")
+        for block in (routine, rollback):
+            preflight = block.index("for required_command in")
+            maintenance = block.index("noisefilter-maintenance")
+            self.assertLess(preflight, maintenance)
+            for command in ("curl", "flock", "grep", "pgrep", "rsync", "tar"):
+                self.assertIn(command, block[preflight:maintenance])
 
     def test_run_sh_uses_the_shared_writer_lock_when_deployed(self):
         run_sh = (ROOT / "run.sh").read_text(encoding="utf-8")
