@@ -1,9 +1,11 @@
 """Local ingest job state for adding YouTube videos to the deep library."""
 
 import fcntl
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -58,6 +60,40 @@ def job_state_lock():
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
+
+
+def _try_acquire_launch_lock(job_id):
+    """Own one ingest attempt until its worker process (and inherited fd) exits.
+
+    Returning ``None`` means another live launcher/worker still owns the job.
+    The lock is independent from the JSON transaction lock so a process killed
+    after persisting ``queued`` cannot leave an unrecoverable tombstone.
+    """
+    lock_dir = JOBS_PATH.parent / ".ingest-launch-locks"
+    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    digest = hashlib.sha256(str(job_id).encode("utf-8")).hexdigest()
+    lock_path = lock_dir / f"{digest}.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(lock_path, flags, 0o600)
+    try:
+        metadata = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_nlink != 1
+            or metadata.st_uid != os.geteuid()
+        ):
+            raise PermissionError("unsafe ingest launch lock")
+        os.fchmod(descriptor, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(descriptor)
+            return None
+        return descriptor
+    except Exception:
+        os.close(descriptor)
+        raise
 
 
 def save_jobs(jobs):
@@ -127,18 +163,27 @@ def find_existing_archive(url):
     return ""
 
 
-def launch_worker(job_id):
+def launch_worker(job_id, *, launch_fd=None):
     options = {
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
     }
+    inherited_fds = []
+    environment = None
     writer_fd = deploy_guard.current_writer_fd()
     if type(writer_fd) is int:
         environment = os.environ.copy()
         environment["NOISEFILTER_LOCK_HELD"] = "1"
         environment["NOISEFILTER_LOCK_FD"] = str(writer_fd)
+        inherited_fds.append(writer_fd)
+    if type(launch_fd) is int:
+        environment = environment or os.environ.copy()
+        environment["NOISEFILTER_INGEST_LOCK_FD"] = str(launch_fd)
+        inherited_fds.append(launch_fd)
+    if environment is not None:
         options["env"] = environment
-        options["pass_fds"] = (writer_fd,)
+    if inherited_fds:
+        options["pass_fds"] = tuple(dict.fromkeys(inherited_fds))
     subprocess.Popen(
         [str(Path(__file__).parent / ".venv" / "bin" / "python"), str(Path(__file__).parent / "ingest_worker.py"), job_id],
         **options,
@@ -164,8 +209,19 @@ def start_job(url, title="", launch=True):
     with job_state_lock():
         all_jobs = load_jobs()
         current = all_jobs.get(job_id)
-        if current and current.get("status") in {"queued", "running"}:
+        if current and current.get("status") in {"queued", "running"} and not launch:
             return current
+        launch_fd = _try_acquire_launch_lock(job_id) if launch else None
+        if launch and launch_fd is None:
+            if current:
+                return current
+            return {
+                "job_id": job_id,
+                "url": url,
+                "title": title,
+                "status": "queued",
+                "message": "已提交",
+            }
         job = _update_job_unlocked(
             all_jobs,
             job_id,
@@ -180,7 +236,7 @@ def start_job(url, title="", launch=True):
         save_jobs(all_jobs)
         if launch:
             try:
-                launch_worker(job_id)
+                launch_worker(job_id, launch_fd=launch_fd)
             except Exception as exc:
                 _update_job_unlocked(
                     all_jobs,
@@ -193,4 +249,6 @@ def start_job(url, title="", launch=True):
                 )
                 save_jobs(all_jobs)
                 raise
+            finally:
+                os.close(launch_fd)
         return job

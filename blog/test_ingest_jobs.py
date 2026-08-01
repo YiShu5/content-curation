@@ -699,6 +699,7 @@ def test_ingest_route_hands_its_locked_fd_to_the_worker_without_a_gap():
     old_jobs_path = jobs.JOBS_PATH
     old_archive_root = jobs.ARCHIVE_ROOT
     child_fd = None
+    child_launch_fd = None
     try:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -719,14 +720,18 @@ def test_ingest_route_hands_its_locked_fd_to_the_worker_without_a_gap():
                 session["admin_csrf"] = "known-token"
 
             def capture_worker_handoff(cmd, **kwargs):
-                nonlocal child_fd
+                nonlocal child_fd, child_launch_fd
                 inherited = kwargs["pass_fds"]
-                assert len(inherited) == 1
-                writer_fd = inherited[0]
+                assert len(inherited) == 2
+                writer_fd = int(kwargs["env"]["NOISEFILTER_LOCK_FD"])
+                launch_fd = int(kwargs["env"]["NOISEFILTER_INGEST_LOCK_FD"])
+                assert set(inherited) == {writer_fd, launch_fd}
                 assert kwargs["env"]["NOISEFILTER_LOCK_HELD"] == "1"
                 assert kwargs["env"]["NOISEFILTER_LOCK_FD"] == str(writer_fd)
                 assert os.fstat(writer_fd)
+                assert os.fstat(launch_fd)
                 child_fd = os.dup(writer_fd)
+                child_launch_fd = os.dup(launch_fd)
                 return SimpleNamespace(pid=12345)
 
             with patch.object(
@@ -756,6 +761,8 @@ def test_ingest_route_hands_its_locked_fd_to_the_worker_without_a_gap():
 
             os.close(child_fd)
             child_fd = None
+            os.close(child_launch_fd)
+            child_launch_fd = None
             with deploy_guard.production_writer_lock(
                 app_root=deploy_guard.PRODUCTION_ROOT,
                 state_dir=state,
@@ -764,6 +771,8 @@ def test_ingest_route_hands_its_locked_fd_to_the_worker_without_a_gap():
     finally:
         if child_fd is not None:
             os.close(child_fd)
+        if child_launch_fd is not None:
+            os.close(child_launch_fd)
         jobs.ARCHIVE_ROOT = old_archive_root
         jobs.JOBS_PATH = old_jobs_path
     print("✓ /ingest hands the request flock to its worker without a gap")
@@ -865,6 +874,76 @@ def test_failed_worker_launch_marks_failed_and_can_be_retried():
     print("✓ failed launch is durable and the same job can be retried")
 
 
+def test_crash_after_queue_before_worker_launch_can_be_retried():
+    """A dead launcher must not leave a durable queued tombstone."""
+    old_jobs_path = jobs.JOBS_PATH
+    old_archive_root = jobs.ARCHIVE_ROOT
+    launcher = None
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            jobs_path = root / "jobs.json"
+            archive_root = root / "archive"
+            archive_root.mkdir()
+            ready_path = root / "queued.ready"
+            script = "\n".join(
+                [
+                    "import sys, time",
+                    "from pathlib import Path",
+                    f"sys.path.insert(0, {str(Path(__file__).parent)!r})",
+                    "import ingest_jobs as jobs",
+                    f"jobs.JOBS_PATH = Path({str(jobs_path)!r})",
+                    f"jobs.ARCHIVE_ROOT = Path({str(archive_root)!r})",
+                    "def pause_before_popen(job_id, **kwargs):",
+                    f"    Path({str(ready_path)!r}).write_text('queued', encoding='utf-8')",
+                    "    time.sleep(60)",
+                    "jobs.launch_worker = pause_before_popen",
+                    "jobs.start_job('https://www.youtube.com/watch?v=abcdefghijk', '视频')",
+                ]
+            )
+            launcher = subprocess.Popen(
+                [sys.executable, "-c", script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            deadline = time.monotonic() + 5
+            while not ready_path.exists() and time.monotonic() < deadline:
+                if launcher.poll() is not None:
+                    break
+                time.sleep(0.02)
+            assert ready_path.exists(), (
+                launcher.stderr.read() if launcher.poll() is not None else
+                "launcher did not reach the pre-Popen window"
+            )
+
+            launcher.kill()
+            launcher.wait(timeout=3)
+            if launcher.stderr is not None:
+                launcher.stderr.close()
+            launcher = None
+
+            jobs.JOBS_PATH = jobs_path
+            jobs.ARCHIVE_ROOT = archive_root
+            with patch.object(jobs, "launch_worker") as launch_worker:
+                retried = jobs.start_job(
+                    "https://www.youtube.com/watch?v=abcdefghijk",
+                    "视频",
+                )
+
+            assert retried["status"] == "queued", retried
+            assert launch_worker.call_count == 1
+    finally:
+        if launcher is not None:
+            launcher.kill()
+            launcher.wait(timeout=3)
+            if launcher.stderr is not None:
+                launcher.stderr.close()
+        jobs.ARCHIVE_ROOT = old_archive_root
+        jobs.JOBS_PATH = old_jobs_path
+    print("✓ a crashed pre-Popen launcher can be retried")
+
+
 def test_concurrent_starts_for_the_same_url_launch_only_one_worker():
     old_jobs_path = jobs.JOBS_PATH
     old_archive_root = jobs.ARCHIVE_ROOT
@@ -872,6 +951,7 @@ def test_concurrent_starts_for_the_same_url_launch_only_one_worker():
     simultaneous_check = threading.Barrier(2)
     results = []
     errors = []
+    held_launch_fds = []
     try:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -892,8 +972,12 @@ def test_concurrent_starts_for_the_same_url_launch_only_one_worker():
                 except Exception as exc:
                     errors.append(exc)
 
+            def hold_launch_lock(job_id, *, launch_fd=None):
+                assert launch_fd is not None
+                held_launch_fds.append(os.dup(launch_fd))
+
             with patch.object(jobs, "get_job", side_effect=race_get_job), patch.object(
-                jobs, "launch_worker"
+                jobs, "launch_worker", side_effect=hold_launch_lock
             ) as launch_worker:
                 threads = [threading.Thread(target=start) for _ in range(2)]
                 for thread in threads:
@@ -907,6 +991,8 @@ def test_concurrent_starts_for_the_same_url_launch_only_one_worker():
             assert all(result["status"] == "queued" for result in results)
             assert launch_worker.call_count == 1
     finally:
+        for descriptor in held_launch_fds:
+            os.close(descriptor)
         jobs.get_job = original_get_job
         jobs.ARCHIVE_ROOT = old_archive_root
         jobs.JOBS_PATH = old_jobs_path
