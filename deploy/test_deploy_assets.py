@@ -115,6 +115,7 @@ class DeploymentAssetTests(unittest.TestCase):
             "/usr/local/sbin/noisefilter-start-guard", installer
         )
         self.assertIn("/usr/local/sbin/noisefilter-run", installer)
+        self.assertIn("/usr/local/sbin/noisefilter-deploy-lock", installer)
         self.assertIn(
             "install -d -o root -g ubuntu -m 0750 /var/lib/noisefilter",
             installer,
@@ -140,6 +141,197 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn('if [ "$SCRIPT_DIR" = "/srv/noisefilter" ]; then', run_sh)
         self.assertIn("production writer lock is unavailable", run_sh)
         self.assertIn("exit 75", run_sh)
+
+    def test_deploy_mutex_is_persistent_token_owned_and_process_safe(self):
+        """The release mutex survives its acquirer and only its token can release."""
+        source = (DEPLOY / "noisefilter-deploy-lock.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("ROOT_UID=0", source)
+        self.assertIn("ROOT_GID=0", source)
+        self.assertIn('${EUID}', source)
+        self.assertNotIn("export token", source)
+
+        if os.geteuid() != 0:
+            rejected = subprocess.run(
+                [DEPLOY / "noisefilter-deploy-lock.sh", "acquire"],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(rejected.returncode, 75, rejected.stderr)
+            self.assertIn("must run as root", rejected.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            state.chmod(0o750)
+            helper = root / "noisefilter-deploy-lock"
+            executable_copy(
+                DEPLOY / "noisefilter-deploy-lock.sh",
+                helper,
+                {
+                    'STATE_DIR="/var/lib/noisefilter"': f'STATE_DIR="{state}"',
+                    "ROOT_UID=0": f"ROOT_UID={os.geteuid()}",
+                    "ROOT_GID=0": f"ROOT_GID={os.getegid()}",
+                },
+            )
+
+            state.chmod(0o770)
+            unsafe_state = subprocess.run(
+                [helper, "acquire"], text=True, capture_output=True, check=False
+            )
+            self.assertEqual(unsafe_state.returncode, 75, unsafe_state.stderr)
+            self.assertFalse((state / "deploy.lock").exists())
+            state.chmod(0o750)
+
+            # These are separate short-lived sessions. mkdir must allow exactly
+            # one winner even though no process remains alive to hold an FD.
+            contenders = [
+                subprocess.Popen(
+                    [helper, "acquire"],
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                for _ in range(64)
+            ]
+            results = [process.communicate(timeout=10) for process in contenders]
+            winners = [
+                (process, stdout.strip())
+                for process, (stdout, _stderr) in zip(contenders, results)
+                if process.returncode == 0
+            ]
+            self.assertEqual(len(winners), 1, [p.returncode for p in contenders])
+            token = winners[0][1]
+            self.assertRegex(token, r"^[0-9a-f]{64}$")
+            self.assertTrue(all(
+                process.returncode == 75
+                for process in contenders
+                if process is not winners[0][0]
+            ))
+
+            owner = state / "deploy.lock" / "owner"
+            self.assertEqual(owner.read_text(encoding="utf-8").strip(), token)
+            self.assertEqual(owner.stat().st_uid, os.geteuid())
+            self.assertEqual(owner.stat().st_gid, os.getegid())
+            self.assertEqual(owner.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(owner.stat().st_nlink, 1)
+            self.assertEqual(owner.parent.stat().st_uid, os.geteuid())
+            self.assertEqual(owner.parent.stat().st_gid, os.getegid())
+            self.assertEqual(owner.parent.stat().st_mode & 0o777, 0o700)
+
+            # The winning acquire process has exited, but the persistent lock
+            # must still reject a new SSH/session.
+            still_locked = subprocess.run(
+                [helper, "acquire"], text=True, capture_output=True, check=False
+            )
+            self.assertEqual(still_locked.returncode, 75, still_locked.stderr)
+
+            owner_before = (
+                owner.stat().st_ino,
+                owner.stat().st_mtime_ns,
+                owner.read_bytes(),
+            )
+            wrong = "0" * 64 if token != "0" * 64 else "1" * 64
+            invalid_tokens = (wrong, "", "g" * 64, "1" * 65, wrong + "\nextra")
+            for action, candidate in (
+                (action, candidate)
+                for action in ("assert", "release")
+                for candidate in invalid_tokens
+            ):
+                rejected = subprocess.run(
+                    [helper, action], input=candidate + "\n", text=True,
+                    capture_output=True, check=False,
+                )
+                self.assertEqual(rejected.returncode, 75, (action, rejected.stderr))
+                self.assertTrue(owner.exists())
+                self.assertEqual(
+                    (
+                        owner.stat().st_ino,
+                        owner.stat().st_mtime_ns,
+                        owner.read_bytes(),
+                    ),
+                    owner_before,
+                )
+
+            for path, unsafe_mode, safe_mode in (
+                (state, 0o770, 0o750),
+                (owner.parent, 0o750, 0o700),
+                (owner, 0o640, 0o600),
+            ):
+                path.chmod(unsafe_mode)
+                rejected = subprocess.run(
+                    [helper, "assert"], input=token + "\n", text=True,
+                    capture_output=True, check=False,
+                )
+                self.assertEqual(rejected.returncode, 75, rejected.stderr)
+                path.chmod(safe_mode)
+                self.assertEqual(owner.read_bytes(), owner_before[2])
+
+            asserted = subprocess.run(
+                [helper, "assert"], input=token + "\n", text=True,
+                capture_output=True, check=False,
+            )
+            self.assertEqual(asserted.returncode, 0, asserted.stderr)
+            released = subprocess.run(
+                [helper, "release"], input=token + "\n", text=True,
+                capture_output=True, check=False,
+            )
+            self.assertEqual(released.returncode, 0, released.stderr)
+            self.assertFalse(owner.parent.exists())
+
+            # A caller killed after acquire must not release a persistent lock.
+            token_file = root / "killed-caller-token"
+            caller = subprocess.Popen(
+                [
+                    "bash",
+                    "-c",
+                    'set +x; token="$("$1" acquire)"; '
+                    'printf "%s\\n" "$token" > "$2"; sleep 60',
+                    "deploy-mutex-test",
+                    str(helper),
+                    str(token_file),
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            self.assertTrue(wait_for_path(token_file, caller))
+            killed_token = token_file.read_text(encoding="utf-8").strip()
+            self.assertRegex(killed_token, r"^[0-9a-f]{64}$")
+            process_details = subprocess.run(
+                ["ps", "eww", "-p", str(caller.pid)],
+                text=True,
+                capture_output=True,
+                check=False,
+            ).stdout
+            self.assertNotIn(killed_token, process_details)
+            terminate_process_group(caller)
+            retained = subprocess.run(
+                [helper, "acquire"], text=True, capture_output=True, check=False
+            )
+            self.assertEqual(retained.returncode, 75, retained.stderr)
+            killed_release = subprocess.run(
+                [helper, "release"], input=killed_token + "\n", text=True,
+                capture_output=True, check=False,
+            )
+            self.assertEqual(killed_release.returncode, 0, killed_release.stderr)
+
+            reacquired = subprocess.run(
+                [helper, "acquire"], text=True, capture_output=True, check=False
+            )
+            self.assertEqual(reacquired.returncode, 0, reacquired.stderr)
+            second_token = reacquired.stdout.strip()
+            self.assertRegex(second_token, r"^[0-9a-f]{64}$")
+            self.assertNotIn(second_token, {token, killed_token})
+            final_release = subprocess.run(
+                [helper, "release"], input=second_token + "\n", text=True,
+                capture_output=True, check=False,
+            )
+            self.assertEqual(final_release.returncode, 0, final_release.stderr)
 
     def test_stable_drop_in_neutralizes_legacy_unit_state_guards(self):
         drop_in = (DEPLOY / "noisefilter-maintenance.conf").read_text(
@@ -484,8 +676,10 @@ class DeploymentAssetTests(unittest.TestCase):
                 block.rfind("sudo systemctl start noisefilter"),
                 block.rfind("sudo systemctl restart noisefilter"),
             )
-            health_check = block.rindex("grep -q '<title>\u964d\u566a'")
             start_cron = block.rindex("sudo systemctl start cron")
+            private_health_check = block.index(
+                "grep -q '<title>\u964d\u566a'", start_web, start_cron
+            )
             active_private_services = block.rindex(
                 "sudo systemctl is-active cron noisefilter"
             )
@@ -493,18 +687,21 @@ class DeploymentAssetTests(unittest.TestCase):
             active_services = block.rindex(
                 "sudo systemctl is-active cron nginx noisefilter"
             )
+            public_health_check = block.rindex("grep -q '<title>\u964d\u566a'")
             unlock = block.rindex("flock -u 9")
             disarm_failure_trap = block.rindex("trap - EXIT HUP INT TERM")
             self.assertLess(final_lock, activation_bypass)
             self.assertLess(activation_bypass, activation_lock)
             self.assertLess(activation_bypass, start_web)
-            self.assertLess(start_web, health_check)
-            self.assertLess(health_check, start_cron)
+            self.assertLess(start_web, private_health_check)
+            self.assertLess(private_health_check, start_cron)
             self.assertLess(start_cron, active_private_services)
             self.assertLess(active_private_services, remove_maintenance)
             self.assertLess(remove_maintenance, disarm_failure_trap)
             self.assertLess(disarm_failure_trap, start_nginx)
             self.assertLess(start_nginx, active_services)
+            self.assertLess(active_services, public_health_check)
+            self.assertLess(public_health_check, unlock)
             self.assertLess(active_services, unlock)
             self.assertIn("trap", block[final_lock:unlock])
 
@@ -541,6 +738,110 @@ class DeploymentAssetTests(unittest.TestCase):
             self.assertIn("sudo rm -f /run/noisefilter/activation.lock", failure)
             self.assertIn("sudo systemctl stop cron", failure)
 
+    def test_deploy_mutex_spans_every_release_phase_and_public_tls_health(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        first_install = section(readme, "## First install", "## DNS and TLS")
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        rollback = section(readme, "## Rollback")
+
+        acquire = routine.index("DEPLOY_TOKEN=")
+        control_stage = routine.index("CONTROL_STAGE=")
+        stop_nginx = routine.index("sudo systemctl stop nginx")
+        backup = routine.index("BACKUP_DIR=")
+        code_sync = routine.rindex("rsync -az --delete")
+        pip_install = routine.rindex("pip install -r")
+        runtime_config = routine.rindex("noisefilter-apply-runtime-config /srv/noisefilter")
+        activation_lock = routine.rindex("exec 9>>/var/lib/noisefilter/write.lock")
+        public_tls = routine.rindex("--resolve yishucc.top:443:127.0.0.1")
+        cleanup = routine.rindex("noisefilter-release-public.html")
+        release = routine.rindex("release_deploy_lock")
+
+        self.assertLess(acquire, control_stage)
+        self.assertLess(control_stage, stop_nginx)
+        self.assertLess(stop_nginx, backup)
+        self.assertLess(backup, code_sync)
+        self.assertLess(code_sync, pip_install)
+        self.assertLess(pip_install, runtime_config)
+        self.assertLess(runtime_config, activation_lock)
+        self.assertLess(activation_lock, public_tls)
+        self.assertLess(public_tls, cleanup)
+        self.assertLess(cleanup, release)
+        self.assertGreaterEqual(routine.count("assert_deploy_lock"), 5)
+        self.assertIn("noisefilter-deploy-lock.sh", routine[:control_stage])
+        self.assertNotIn("assert_deploy_lock", first_install)
+        code_sync_block = routine.rfind("```bash", 0, code_sync)
+        self.assertIn("assert_deploy_lock", routine[code_sync_block:code_sync])
+        self.assertNotIn("export DEPLOY_TOKEN", routine)
+        self.assertNotIn(
+            'noisefilter-deploy-lock assert "$DEPLOY_TOKEN"', routine
+        )
+        self.assertIn("printf '%s\\n' \"$DEPLOY_TOKEN\"", routine)
+
+        rollback_acquire = rollback.index("DEPLOY_TOKEN=")
+        rollback_stop = rollback.index("sudo systemctl stop nginx")
+        rollback_backup = rollback.index('sudo install -d -m 0700 "$SAFETY_DIR"')
+        rollback_restore = rollback.index('"$CODE_STAGE/" /srv/noisefilter/')
+        rollback_pip = rollback.index("pip install -r")
+        rollback_runtime = rollback.index(
+            'noisefilter-apply-runtime-config "$RUNTIME_STAGE"'
+        )
+        rollback_public_tls = rollback.rindex(
+            "--resolve yishucc.top:443:127.0.0.1"
+        )
+        rollback_cleanup = rollback.rindex(
+            'sudo rm -rf "$CODE_STAGE" "$ISSUES_STAGE" "$RUNTIME_STAGE"'
+        )
+        rollback_release = rollback.rindex("release_deploy_lock")
+
+        self.assertLess(rollback_acquire, rollback_stop)
+        self.assertLess(rollback_stop, rollback_backup)
+        self.assertLess(rollback_backup, rollback_restore)
+        self.assertLess(rollback_restore, rollback_pip)
+        self.assertLess(rollback_pip, rollback_runtime)
+        self.assertLess(rollback_runtime, rollback_public_tls)
+        self.assertLess(rollback_public_tls, rollback_cleanup)
+        self.assertLess(rollback_cleanup, rollback_release)
+        self.assertGreaterEqual(rollback.count("assert_deploy_lock"), 3)
+        self.assertNotIn("export DEPLOY_TOKEN", rollback)
+        self.assertNotIn(
+            'noisefilter-deploy-lock release "$DEPLOY_TOKEN"', rollback
+        )
+        self.assertNotIn("Nginx is unavailable", routine)
+        self.assertNotIn("Nginx is unavailable", rollback)
+
+    def test_deploy_mutex_recovery_is_fail_closed_and_auditable(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        recovery = section(
+            readme, "### Deployment mutex audit and recovery", "## Rollback"
+        )
+
+        self.assertIn("SIGKILL", recovery)
+        self.assertIn("ownerless", recovery)
+        self.assertIn("root:root", recovery)
+        self.assertIn("0600", recovery)
+        self.assertIn("plaintext recovery token", recovery)
+        self.assertIn("sudo systemctl stop nginx", recovery)
+        self.assertIn("/var/lib/noisefilter/maintenance", recovery)
+        self.assertIn("sudo systemctl stop cron noisefilter", recovery)
+        self.assertIn('SSH_KEY="$HOME/.ssh/codex_yishucc_ed25519"', recovery)
+        self.assertIn("SSH=(ssh -i", recovery)
+        self.assertIn('DEPLOY_HOST="ubuntu@81.70.235.230"', recovery)
+        for process_name in (
+            "rsync",
+            "pip",
+            "install-control-plane",
+            "noisefilter-apply-runtime-config",
+            "rollback",
+        ):
+            self.assertIn(process_name, recovery)
+        self.assertIn("noisefilter-deploy-lock assert", recovery)
+        self.assertIn("noisefilter-deploy-lock release", recovery)
+        self.assertIn("unlink", recovery)
+        self.assertIn("rmdir", recovery)
+        self.assertNotIn("rm -rf /var/lib/noisefilter/deploy.lock", recovery)
+        self.assertNotRegex(recovery, r"(?i)(?:pid|age|ttl).{0,40}(?:stale|delete|remove)")
+        self.assertIn("64-character hexadecimal owner format", recovery)
+
     def test_local_health_checks_are_bounded_and_retry_cold_starts(self):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
         health_lines = [
@@ -574,7 +875,7 @@ class DeploymentAssetTests(unittest.TestCase):
     def test_every_health_check_matches_the_real_chinese_title(self):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
         health_lines = [line for line in readme.splitlines() if "grep -q '<title>" in line]
-        self.assertEqual(len(health_lines), 3)
+        self.assertEqual(len(health_lines), 5)
         for line in health_lines:
             match = re.search(r"grep -q '([^']+)'", line)
             self.assertIsNotNone(match)

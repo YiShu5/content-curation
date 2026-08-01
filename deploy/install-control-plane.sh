@@ -7,7 +7,7 @@ if [ "${EUID}" -ne 0 ]; then
 fi
 
 SOURCE_DIR="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-for asset in noisefilter-start-guard.sh noisefilter-run-guard.sh noisefilter-maintenance.conf; do
+for asset in noisefilter-start-guard.sh noisefilter-run-guard.sh noisefilter-deploy-lock.sh noisefilter-maintenance.conf; do
   test -s "$SOURCE_DIR/$asset"
 done
 
@@ -28,6 +28,8 @@ install -m 0755 "$SOURCE_DIR/noisefilter-start-guard.sh" \
   /usr/local/sbin/noisefilter-start-guard
 install -m 0755 "$SOURCE_DIR/noisefilter-run-guard.sh" \
   /usr/local/sbin/noisefilter-run
+install -m 0755 "$SOURCE_DIR/noisefilter-deploy-lock.sh" \
+  /usr/local/sbin/noisefilter-deploy-lock
 install -d -o root -g root -m 0755 \
   /etc/systemd/system/noisefilter.service.d
 install -m 0644 "$SOURCE_DIR/noisefilter-maintenance.conf" \
