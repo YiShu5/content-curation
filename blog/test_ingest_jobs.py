@@ -682,6 +682,8 @@ time.sleep(1.5)
             if worker is not None and worker.poll() is None:
                 worker.kill()
                 worker.wait(timeout=3)
+            if worker is not None and worker.stderr is not None:
+                worker.stderr.close()
             if fetch_pid is not None:
                 try:
                     os.kill(fetch_pid, 9)
