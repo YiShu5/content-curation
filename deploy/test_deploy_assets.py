@@ -1,3 +1,5 @@
+import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -168,6 +170,21 @@ class DeploymentAssetTests(unittest.TestCase):
             self.assertLess(preflight, maintenance)
             for command in ("curl", "flock", "grep", "pgrep", "rsync", "tar"):
                 self.assertIn(command, block[preflight:maintenance])
+
+    def test_every_health_check_matches_the_real_chinese_title(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        health_lines = [line for line in readme.splitlines() if "grep -q '<title>" in line]
+        self.assertEqual(len(health_lines), 3)
+        for line in health_lines:
+            match = re.search(r"grep -q '([^']+)'", line)
+            self.assertIsNotNone(match)
+            result = subprocess.run(
+                ["grep", "-q", match.group(1)],
+                input="<title>降噪｜每日判断</title>\n",
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, line)
 
     def test_run_sh_uses_the_shared_writer_lock_when_deployed(self):
         run_sh = (ROOT / "run.sh").read_text(encoding="utf-8")

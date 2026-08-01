@@ -217,7 +217,7 @@ sudo /usr/local/sbin/noisefilter-apply-runtime-config /srv/noisefilter
 sudo systemctl start noisefilter
 sudo systemctl is-active noisefilter
 if ! curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-release-home.html \
-  || ! grep -q '<title>\u964d\u566a' /tmp/noisefilter-release-home.html; then
+  || ! grep -q '<title>降噪' /tmp/noisefilter-release-home.html; then
   printf 'release health check failed; Web remains stopped and maintenance stays active.\n' >&2
   sudo systemctl stop noisefilter
   exit 1
@@ -317,7 +317,7 @@ sudo /usr/local/sbin/noisefilter-apply-runtime-config "$RUNTIME_STAGE"
 sudo systemctl restart noisefilter
 sudo systemctl is-active noisefilter
 if ! curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-rollback-home.html \
-  || ! grep -q '<title>\u964d\u566a' /tmp/noisefilter-rollback-home.html; then
+  || ! grep -q '<title>降噪' /tmp/noisefilter-rollback-home.html; then
   printf 'rollback health check failed; Web remains stopped and maintenance stays active.\n' >&2
   sudo systemctl stop noisefilter
   exit 1
