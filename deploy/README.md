@@ -277,7 +277,11 @@ REMOTE
 
 With Web, cron, and Nginx still stopped and the maintenance flag still present, run the
 code sync from the deployment computer. These exclusions preserve all runtime
-state while the committed `config/topic-overrides.json` is synchronized:
+state while the committed `config/topic-overrides.json` and
+`config/topic-identities.json` are synchronized. Both registries are audited
+code configuration: edit and commit them in the deployment source repository,
+never only on the server, because this `rsync --delete` intentionally replaces
+the server copies:
 
 ```bash
 assert_deploy_lock

@@ -83,6 +83,8 @@ Web 服务另由 `/etc/systemd/system/noisefilter.service.d/10-maintenance.conf`
 标题模糊合并、不让模型指定 topic，也不会把只出现在次要来源上的映射传给未确认的主来源。
 改完先运行 `blog/.venv/bin/python blog/test_topic_drafts.py`，再跑 `./run.sh signals`。
 历史已发布数据继续用 `config/topic-overrides.json` 仅在展示层关联，禁止回写快照。
+两份映射都属于随代码发布的审计配置：只在部署源仓库修改并提交，完成部署同步后再在
+服务器运行 `signals`。禁止只改服务器副本——下一次 `rsync --delete` 会覆盖这种改动。
 
 期刊级可选字段（2026-07-19 起，空值省略键）：**今日主线**（主编 LLM 跨主题一句定调，
 可空可改，进首页副标题位、分享文本和飞书通知）；**主编手记**（纯人工字段，机器路径
