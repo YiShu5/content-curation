@@ -21,7 +21,7 @@ sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl nginx procps python3-venv python3-pip rsync util-linux certbot python3-certbot-nginx
 sudo install -d -o ubuntu -g ubuntu -m 0755 /srv/noisefilter
 install -d -m 0755 /srv/noisefilter/archive /srv/noisefilter/blog/data
-sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/noisefilter
+sudo install -d -o root -g ubuntu -m 0750 /var/lib/noisefilter
 sudo test -e /var/lib/noisefilter/write.lock || \
   sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/write.lock
 sudo chown ubuntu:ubuntu /var/lib/noisefilter/write.lock
@@ -57,6 +57,7 @@ rsync -az \
 Create the virtual environment on the server:
 
 ```bash
+sudo /srv/noisefilter/deploy/install-control-plane.sh /srv/noisefilter/deploy
 python3 -m venv /srv/noisefilter/blog/.venv
 /srv/noisefilter/blog/.venv/bin/python -m pip install --upgrade pip
 /srv/noisefilter/blog/.venv/bin/pip install -r /srv/noisefilter/blog/requirements.txt
@@ -150,26 +151,63 @@ window. First put the server in maintenance, stop both normal writer sources,
 wait for any already-running `run.sh`, and create a paired pre-release backup.
 Keep the printed `PREVIOUS_RELEASE` value with the release record:
 
+Before creating the maintenance marker, stage and install the small control
+plane from the deployment computer. Its systemd drop-in and cron wrapper live
+outside `/srv/noisefilter`, so a code rollback cannot remove the guard:
+
+```bash
+SSH_KEY="$HOME/.ssh/codex_yishucc_ed25519"
+SSH=(ssh -i "$SSH_KEY" -o IdentitiesOnly=yes)
+CONTROL_STAGE="$("${SSH[@]}" ubuntu@81.70.235.230 mktemp -d /tmp/noisefilter-control-plane.XXXXXX)"
+rsync -az \
+  -e "ssh -i $SSH_KEY -o IdentitiesOnly=yes" \
+  deploy/install-control-plane.sh \
+  deploy/noisefilter-start-guard.sh \
+  deploy/noisefilter-run-guard.sh \
+  deploy/noisefilter-maintenance.conf \
+  "ubuntu@81.70.235.230:$CONTROL_STAGE/"
+"${SSH[@]}" ubuntu@81.70.235.230 \
+  "sudo '$CONTROL_STAGE/install-control-plane.sh' '$CONTROL_STAGE'"
+"${SSH[@]}" ubuntu@81.70.235.230 "rm -rf '$CONTROL_STAGE'"
+```
+
+The `ubuntu` crontab must call `/usr/local/sbin/noisefilter-run`, not a release
+copy of `./run.sh`; migrate the three content jobs using `docs/OPERATIONS.md`
+before continuing. Then run on the server:
+
 ```bash
 set -eu
-for required_command in curl flock grep pgrep rsync tar; do
+for required_command in crontab curl flock grep pgrep rsync tar; do
   if ! command -v "$required_command" >/dev/null 2>&1; then
     printf 'Missing required command: %s\n' "$required_command" >&2
     exit 1
   fi
 done
-sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/noisefilter
+if crontab -l 2>/dev/null \
+  | grep -Ev '^[[:space:]]*#' \
+  | grep -Eq '(^|[[:space:]])([^[:space:]]*/)?run\.sh[[:space:]]'; then
+  printf 'Migrate cron writers to /usr/local/sbin/noisefilter-run first.\n' >&2
+  exit 1
+fi
+sudo test -x /usr/local/sbin/noisefilter-start-guard
+sudo test -x /usr/local/sbin/noisefilter-run
+sudo install -d -o root -g ubuntu -m 0750 /var/lib/noisefilter
 sudo test -e /var/lib/noisefilter/write.lock || \
   sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/write.lock
 sudo chown ubuntu:ubuntu /var/lib/noisefilter/write.lock
 sudo chmod 0660 /var/lib/noisefilter/write.lock
-sudo install -m 0640 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+sudo install -m 0640 -o root -g ubuntu /dev/null /var/lib/noisefilter/maintenance
 sudo systemctl stop noisefilter
 sudo systemctl stop cron
+sudo systemctl stop nginx
 exec 9>>/var/lib/noisefilter/write.lock
 flock -x 9
 if pgrep -u ubuntu -f '[r]un\.sh( |$)' >/dev/null; then
   printf 'A writer is still running; wait for it to finish, then retry.\n' >&2
+  exit 1
+fi
+if pgrep -u ubuntu -f '[i]ngest_worker\.py( |$)' >/dev/null; then
+  printf 'An ingest worker is still running; wait for it to finish, then retry.\n' >&2
   exit 1
 fi
 PREVIOUS_RELEASE="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -193,7 +231,7 @@ flock -u 9
 exec 9>&-
 ```
 
-With Web and cron still stopped and the maintenance flag still present, run the
+With Web, cron, and Nginx still stopped and the maintenance flag still present, run the
 code sync from the deployment computer. These exclusions preserve all runtime
 state while the committed `config/topic-overrides.json` is synchronized:
 
@@ -211,37 +249,61 @@ Then activate the versioned systemd and Nginx files before starting writers:
 ```bash
 set -eu
 /srv/noisefilter/blog/.venv/bin/pip install -r /srv/noisefilter/blog/requirements.txt
+sudo /srv/noisefilter/deploy/install-control-plane.sh /srv/noisefilter/deploy
 sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
 sudo install -m 0755 /srv/noisefilter/deploy/noisefilter-certbot-deploy-hook.sh \
   /etc/letsencrypt/renewal-hooks/deploy/noisefilter-reload-nginx
 sudo install -m 0755 /srv/noisefilter/deploy/apply-runtime-config.sh /usr/local/sbin/noisefilter-apply-runtime-config
 sudo /usr/local/sbin/noisefilter-apply-runtime-config /srv/noisefilter
 activation_failed() {
+  status="${1:-1}"
+  trap - EXIT HUP INT TERM
   printf 'release health check failed; Web remains stopped and maintenance stays active.\n' >&2
-  sudo install -m 0640 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+  sudo install -m 0640 -o root -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+  flock -u 8 || true
+  exec 8>&-
+  sudo rm -f /run/noisefilter/activation.lock
+  sudo systemctl stop cron || true
+  sudo systemctl stop nginx || true
   sudo systemctl stop noisefilter || true
   flock -u 9 || true
   exec 9>&-
-  exit 1
+  exit "$status"
 }
 exec 9>>/var/lib/noisefilter/write.lock
 flock -x 9
-sudo rm -f /var/lib/noisefilter/maintenance
+sudo test -e /var/lib/noisefilter/maintenance
+trap 'activation_failed $?' EXIT
+trap 'activation_failed 130' HUP INT TERM
+sudo install -d -o root -g root -m 0755 /run/noisefilter
+sudo install -m 0644 -o root -g root /dev/null /run/noisefilter/activation.lock
+exec 8</run/noisefilter/activation.lock
+flock -x 8
 sudo systemctl start noisefilter || activation_failed
 sudo systemctl is-active noisefilter || activation_failed
 if ! curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 8 -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-release-home.html \
   || ! grep -q '<title>降噪' /tmp/noisefilter-release-home.html; then
   activation_failed
 fi
+sudo systemctl start cron || activation_failed
+sudo systemctl is-active cron noisefilter || activation_failed
+sudo rm -f /var/lib/noisefilter/maintenance
+flock -u 8
+exec 8>&-
+sudo rm -f /run/noisefilter/activation.lock
+sudo systemctl start nginx || activation_failed
+sudo systemctl is-active cron nginx noisefilter || activation_failed
 flock -u 9
 exec 9>&-
-sudo systemctl start cron
-sudo systemctl is-active cron nginx noisefilter
+trap - EXIT HUP INT TERM
 ```
 
-If activation fails, leave the maintenance flag in place and keep Web/cron
-stopped; use the rollback below. Do not merely remove the flag after a failed
-health check.
+The persistent marker remains present throughout Web health checks. The guarded
+unit starts only while the activation shell holds a root-created lock under
+`/run`; a stale file is not enough, and shell death or reboot releases that lock
+without removing maintenance. If activation fails, the trap restores
+maintenance and stops Web, cron, and Nginx. Use the rollback below; do not merely
+remove the marker after a failed health check.
 
 ## Checks and logs
 
@@ -269,36 +331,56 @@ set -eu
 ROLLBACK_RELEASE=20260801T000000Z
 ROLLBACK_DIR="/var/backups/noisefilter/$ROLLBACK_RELEASE"
 SAFETY_DIR="/var/backups/noisefilter/post-rollback-safety-$(date -u +%Y%m%dT%H%M%SZ)"
-for required_command in curl flock grep pgrep rsync tar; do
+for required_command in crontab curl flock grep pgrep rsync tar; do
   if ! command -v "$required_command" >/dev/null 2>&1; then
     printf 'Missing required command: %s\n' "$required_command" >&2
     exit 1
   fi
 done
+if crontab -l 2>/dev/null \
+  | grep -Ev '^[[:space:]]*#' \
+  | grep -Eq '(^|[[:space:]])([^[:space:]]*/)?run\.sh[[:space:]]'; then
+  printf 'Migrate cron writers to /usr/local/sbin/noisefilter-run first.\n' >&2
+  exit 1
+fi
+sudo test -x /usr/local/sbin/noisefilter-start-guard
+sudo test -x /usr/local/sbin/noisefilter-run
 sudo test -s "$ROLLBACK_DIR/code.tar.gz"
 sudo test -s "$ROLLBACK_DIR/daily_issues.tar.gz"
 sudo test -s "$ROLLBACK_DIR/noisefilter.service"
 sudo test -s "$ROLLBACK_DIR/noisefilter.nginx.conf"
-sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/noisefilter
+sudo install -d -o root -g ubuntu -m 0750 /var/lib/noisefilter
 sudo test -e /var/lib/noisefilter/write.lock || \
   sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/write.lock
 sudo chown ubuntu:ubuntu /var/lib/noisefilter/write.lock
 sudo chmod 0660 /var/lib/noisefilter/write.lock
-sudo install -m 0640 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+sudo install -m 0640 -o root -g ubuntu /dev/null /var/lib/noisefilter/maintenance
 sudo systemctl stop noisefilter
 sudo systemctl stop cron
+sudo systemctl stop nginx
 activation_failed() {
+  status="${1:-1}"
+  trap - EXIT HUP INT TERM
   printf 'rollback health check failed; Web remains stopped and maintenance stays active.\n' >&2
-  sudo install -m 0640 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+  sudo install -m 0640 -o root -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+  flock -u 8 || true
+  exec 8>&-
+  sudo rm -f /run/noisefilter/activation.lock
+  sudo systemctl stop cron || true
+  sudo systemctl stop nginx || true
   sudo systemctl stop noisefilter || true
   flock -u 9 || true
   exec 9>&-
-  exit 1
+  exit "$status"
 }
 exec 9>>/var/lib/noisefilter/write.lock
 flock -x 9
 if pgrep -u ubuntu -f '[r]un\.sh( |$)' >/dev/null; then
   printf 'A writer is still running; wait for it to finish, then retry.\n' >&2
+  exit 1
+fi
+if pgrep -u ubuntu -f '[i]ngest_worker\.py( |$)' >/dev/null; then
+  printf 'An ingest worker is still running; wait for it to finish, then retry.\n' >&2
   exit 1
 fi
 sudo install -d -m 0700 "$SAFETY_DIR"
@@ -335,17 +417,30 @@ sudo rsync -a "$ISSUES_STAGE/daily_issues/" /srv/noisefilter/blog/data/daily_iss
 sudo chown -R ubuntu:ubuntu /srv/noisefilter/blog/data/daily_issues
 /srv/noisefilter/blog/.venv/bin/pip install -r /srv/noisefilter/blog/requirements.txt
 sudo /usr/local/sbin/noisefilter-apply-runtime-config "$RUNTIME_STAGE"
-sudo rm -f /var/lib/noisefilter/maintenance
+sudo test -e /var/lib/noisefilter/maintenance
+trap 'activation_failed $?' EXIT
+trap 'activation_failed 130' HUP INT TERM
+sudo install -d -o root -g root -m 0755 /run/noisefilter
+sudo install -m 0644 -o root -g root /dev/null /run/noisefilter/activation.lock
+exec 8</run/noisefilter/activation.lock
+flock -x 8
 sudo systemctl restart noisefilter || activation_failed
 sudo systemctl is-active noisefilter || activation_failed
 if ! curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 8 -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-rollback-home.html \
   || ! grep -q '<title>降噪' /tmp/noisefilter-rollback-home.html; then
   activation_failed
 fi
+sudo systemctl start cron || activation_failed
+sudo systemctl is-active cron noisefilter || activation_failed
+sudo rm -f /var/lib/noisefilter/maintenance
+flock -u 8
+exec 8>&-
+sudo rm -f /run/noisefilter/activation.lock
+sudo systemctl start nginx || activation_failed
+sudo systemctl is-active cron nginx noisefilter || activation_failed
 flock -u 9
 exec 9>&-
-sudo systemctl start cron
-sudo systemctl is-active cron nginx noisefilter
+trap - EXIT HUP INT TERM
 sudo rm -rf "$CODE_STAGE" "$ISSUES_STAGE" "$RUNTIME_STAGE"
 ```
 

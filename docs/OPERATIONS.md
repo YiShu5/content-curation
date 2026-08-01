@@ -22,17 +22,23 @@
 
 ```cron
 # 每日简报：signals 生成 → 带闸门自动发布 → 飞书通知结果
-35 8 * * * cd /path/to/content-curation && mkdir -p logs && ./run.sh daily-brief >> logs/daily.log 2>&1
+35 8 * * * mkdir -p /srv/noisefilter/logs && /usr/local/sbin/noisefilter-run daily-brief >> /srv/noisefilter/logs/daily.log 2>&1
 
 # 盘中热度新高监控（双信源），:07/:37 错开整点与简报
-7,37 * * * * cd /path/to/content-curation && ./run.sh hot-watch >> logs/hot_watch.log 2>&1
+7,37 * * * * mkdir -p /srv/noisefilter/logs && /usr/local/sbin/noisefilter-run hot-watch >> /srv/noisefilter/logs/hot_watch.log 2>&1
 
 # 每日素材盘：双源 Top5 文字卡片 + 三合一热点板图（简报和终审之后）
-50 8 * * * cd /path/to/content-curation && ./run.sh materials >> logs/materials.log 2>&1
+50 8 * * * mkdir -p /srv/noisefilter/logs && /usr/local/sbin/noisefilter-run materials >> /srv/noisefilter/logs/materials.log 2>&1
 
 # 每周备份服务器原生数据
 0 3 * * 0 cd /path/to/content-curation && mkdir -p backups && tar czf backups/daily_issues_$(date +\%Y\%m\%d).tar.gz blog/data/daily_issues
 ```
+
+`/usr/local/sbin/noisefilter-run` 是部署时安装的稳定守门入口：它不随
+`/srv/noisefilter` 的代码回滚，先取得持久 writer lock，拿锁后再次检查
+maintenance，再执行当前 release 的 `run.sh`。不要把前三条改回直接调用
+`./run.sh`；否则旧版本回滚会绕过维护状态。每次发布前，部署手册会主动
+检测并拒绝仍含直接 `run.sh` writer 的 crontab。
 
 **8:35 不是随便选的**：今日信号的 freshness 窗口锚定在每日 8:30 投递时间，
 8:30 之后生成的缓存全天新鲜；早于 8:30 生成会在 8:30 被判过期。

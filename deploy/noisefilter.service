@@ -2,14 +2,11 @@
 Description=NoiseFilter Flask blog
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=!/var/lib/noisefilter/maintenance
 
 [Service]
 Type=simple
 User=ubuntu
 Group=ubuntu
-StateDirectory=noisefilter
-StateDirectoryMode=0750
 WorkingDirectory=/srv/noisefilter/blog
 EnvironmentFile=/etc/noisefilter.env
 Environment=PYTHONUNBUFFERED=1

@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from flask import Flask, render_template, abort, request, send_file, redirect, url_for
 from markupsafe import Markup
 
+import deploy_guard
 import re as _re
 from urllib.parse import quote as _urlquote
 
@@ -622,12 +623,14 @@ def admin_daily_preview(issue_date):
 
 @app.post("/admin/daily/<issue_date>/publish")
 @admin_auth.admin_required
+@deploy_guard.durable_writer_required
 def admin_daily_publish(issue_date):
     return _editor_request(issue_date, "publish")
 
 
 @app.post("/admin/daily/<issue_date>/revise")
 @admin_auth.admin_required
+@deploy_guard.durable_writer_required
 def admin_daily_revise(issue_date):
     return _editor_request(issue_date, "revise")
 
@@ -845,6 +848,7 @@ def detail(record_id):
 
 @app.post("/ingest")
 @admin_auth.admin_required
+@deploy_guard.durable_writer_required
 def ingest():
     """加入深度库：创建本地 job，后台抓取 YouTube → 改写 → 重建索引。"""
     import ingest_jobs
@@ -908,6 +912,7 @@ def ingest_status():
 
 @app.route("/signal/attention", methods=["POST"])
 @admin_auth.admin_required
+@deploy_guard.durable_writer_required
 def signal_attention():
     """处理“热议浮现”提示：用户可手动加入首页，或先不加。"""
     body = request.get_json(silent=True) or {}
@@ -955,20 +960,21 @@ def track():
     """极轻点击埋点：记录今日必读/卡片被点了什么，写本地日志 data/clicks.log
     （供日后判断"哪些内容对 AI 产品人真有用"）。永不报错、不阻塞。"""
     try:
-        data = request.get_json(force=True, silent=True) or {}
-        rec = {
-            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "kind": str(data.get("kind", ""))[:20],
-            "label": str(data.get("label", ""))[:120],
-            "href": str(data.get("href", ""))[:300],
-            "slot": str(data.get("slot", ""))[:40],
-            "source": str(data.get("source", ""))[:80],
-            "item_id": str(data.get("item_id", ""))[:80],
-        }
-        log = Path(__file__).parent / "data" / "clicks.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        with deploy_guard.production_writer_lock():
+            data = request.get_json(force=True, silent=True) or {}
+            rec = {
+                "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "kind": str(data.get("kind", ""))[:20],
+                "label": str(data.get("label", ""))[:120],
+                "href": str(data.get("href", ""))[:300],
+                "slot": str(data.get("slot", ""))[:40],
+                "source": str(data.get("source", ""))[:80],
+                "item_id": str(data.get("item_id", ""))[:80],
+            }
+            log = Path(__file__).parent / "data" / "clicks.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:
         pass
     return ("", 204)

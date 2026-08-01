@@ -21,13 +21,22 @@ if [ "$SCRIPT_DIR" = "/srv/noisefilter" ]; then
   fi
 fi
 if command -v flock >/dev/null 2>&1 && [ -e "$DEPLOY_WRITE_LOCK" ]; then
-  if [ -e "$DEPLOY_MAINTENANCE_FLAG" ] && [ "${NOISEFILTER_MAINTENANCE_BYPASS:-0}" != "1" ]; then
+  if [ -e "$DEPLOY_MAINTENANCE_FLAG" ]; then
     printf '[maintenance] deployment in progress; retry later\n' >&2
     exit 75
   fi
-  if [ -z "${NOISEFILTER_LOCK_HELD:-}" ]; then
+  if [ -n "${NOISEFILTER_LOCK_HELD:-}" ]; then
+    if ! { : >&9; } 2>/dev/null; then
+      printf '[lock] inherited writer lock is unavailable; refusing to run\n' >&2
+      exit 75
+    fi
+  else
     exec 9>>"$DEPLOY_WRITE_LOCK"
     flock -x 9
+    if [ -e "$DEPLOY_MAINTENANCE_FLAG" ]; then
+      printf '[maintenance] deployment in progress; retry later\n' >&2
+      exit 75
+    fi
     export NOISEFILTER_LOCK_HELD=1
   fi
 fi

@@ -1,5 +1,9 @@
+import fcntl
+import os
 import re
 import subprocess
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -14,6 +18,37 @@ def section(text, heading, next_heading=None):
     return text[start:end]
 
 
+def executable_copy(source, destination, replacements):
+    text = source.read_text(encoding="utf-8")
+    for old, new in replacements.items():
+        if old not in text:
+            raise AssertionError(f"missing replacement anchor: {old}")
+        text = text.replace(old, new)
+    destination.write_text(text, encoding="utf-8")
+    destination.chmod(0o755)
+
+
+def flock_test_environment(root):
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    helper = bin_dir / "flock"
+    helper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import fcntl, sys\n"
+        "operation = fcntl.LOCK_UN if '-u' in sys.argv else fcntl.LOCK_EX\n"
+        "operation |= fcntl.LOCK_NB if '-n' in sys.argv else 0\n"
+        "try:\n"
+        "    fcntl.flock(int(sys.argv[-1]), operation)\n"
+        "except BlockingIOError:\n"
+        "    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    helper.chmod(0o755)
+    environment = os.environ.copy()
+    environment["PATH"] = f"{bin_dir}:{environment.get('PATH', '')}"
+    return environment
+
+
 class DeploymentAssetTests(unittest.TestCase):
     def test_gunicorn_is_a_bounded_blog_dependency(self):
         requirements = (ROOT / "blog" / "requirements.txt").read_text(encoding="utf-8")
@@ -26,25 +61,188 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn("--bind 127.0.0.1:5055", unit)
         self.assertNotIn("--bind 0.0.0.0", unit)
 
-    def test_maintenance_state_survives_reboot_and_production_fails_closed(self):
+    def test_stable_control_plane_survives_code_rollback(self):
         unit = (DEPLOY / "noisefilter.service").read_text(encoding="utf-8")
+        drop_in = (DEPLOY / "noisefilter-maintenance.conf").read_text(
+            encoding="utf-8"
+        )
+        installer = (DEPLOY / "install-control-plane.sh").read_text(
+            encoding="utf-8"
+        )
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
         run_sh = (ROOT / "run.sh").read_text(encoding="utf-8")
+        operations = (ROOT / "docs" / "OPERATIONS.md").read_text(encoding="utf-8")
 
-        self.assertIn("StateDirectory=noisefilter", unit)
-        self.assertIn("StateDirectoryMode=0750", unit)
+        self.assertNotIn("StateDirectory=", unit)
+        self.assertNotIn("ConditionPathExists", unit)
         self.assertIn(
-            "ConditionPathExists=!/var/lib/noisefilter/maintenance", unit
+            "ExecCondition=/usr/local/sbin/noisefilter-start-guard", drop_in
         )
         self.assertIn(
+            "/etc/systemd/system/noisefilter.service.d/10-maintenance.conf",
+            installer,
+        )
+        self.assertIn(
+            "/usr/local/sbin/noisefilter-start-guard", installer
+        )
+        self.assertIn("/usr/local/sbin/noisefilter-run", installer)
+        self.assertIn(
+            "install -d -o root -g ubuntu -m 0750 /var/lib/noisefilter",
+            installer,
+        )
+        self.assertIn("[ ! -L /var/lib/noisefilter/write.lock ]", installer)
+        self.assertNotIn(
             "install -d -o ubuntu -g ubuntu -m 0750 /var/lib/noisefilter",
             readme,
         )
         self.assertNotIn("/var/lock/noisefilter", readme)
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        rollback = section(readme, "## Rollback")
+        stable_install = routine.index("install-control-plane.sh")
+        maintenance = routine.index("/var/lib/noisefilter/maintenance")
+        self.assertLess(stable_install, maintenance)
+        self.assertNotIn("$ROLLBACK_DIR/install-control-plane.sh", rollback)
+        self.assertIn("/usr/local/sbin/noisefilter-run daily-brief", operations)
+        self.assertNotRegex(
+            operations,
+            r"(?m)^[^#\n]*\./run\.sh (?:daily-brief|hot-watch|materials)",
+        )
         self.assertIn('DEPLOY_STATE_DIR="/var/lib/noisefilter"', run_sh)
         self.assertIn('if [ "$SCRIPT_DIR" = "/srv/noisefilter" ]; then', run_sh)
         self.assertIn("production writer lock is unavailable", run_sh)
         self.assertIn("exit 75", run_sh)
+
+    def test_stable_start_guard_requires_lock_and_rejects_rebooted_maintenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            runtime = root / "run"
+            script = root / "start-guard"
+            executable_copy(
+                DEPLOY / "noisefilter-start-guard.sh",
+                script,
+                {
+                    'STATE_DIR="/var/lib/noisefilter"': f'STATE_DIR="{state}"',
+                    'ACTIVATION_LOCK="/run/noisefilter/activation.lock"':
+                        f'ACTIVATION_LOCK="{runtime / "activation.lock"}"',
+                },
+            )
+            environment = flock_test_environment(root)
+
+            def start_guard_status():
+                return subprocess.run(
+                    [script], check=False, env=environment,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                ).returncode
+
+            self.assertNotEqual(start_guard_status(), 0)
+            state.mkdir()
+            (state / "write.lock").touch()
+            self.assertEqual(start_guard_status(), 0)
+            (state / "maintenance").touch()
+            self.assertNotEqual(start_guard_status(), 0)
+            runtime.mkdir()
+            activation_lock = runtime / "activation.lock"
+            activation_lock.touch()
+            self.assertNotEqual(start_guard_status(), 0)
+            with activation_lock.open("a+") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                self.assertEqual(start_guard_status(), 0)
+                fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+            self.assertNotEqual(start_guard_status(), 0)
+            activation_lock.unlink()
+            runtime.rmdir()
+            self.assertNotEqual(start_guard_status(), 0)
+
+    def test_stable_cron_wrapper_rechecks_maintenance_after_waiting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            app_root = root / "app"
+            output = root / "ran"
+            state.mkdir()
+            app_root.mkdir()
+            lock_path = state / "write.lock"
+            lock_path.touch()
+            fake_run = app_root / "run.sh"
+            fake_run.write_text(
+                f"#!/bin/sh\nprintf '%s' \"$*\" > '{output}'\n",
+                encoding="utf-8",
+            )
+            fake_run.chmod(0o755)
+            wrapper = root / "noisefilter-run"
+            executable_copy(
+                DEPLOY / "noisefilter-run-guard.sh",
+                wrapper,
+                {
+                    'APP_ROOT="/srv/noisefilter"': f'APP_ROOT="{app_root}"',
+                    'STATE_DIR="/var/lib/noisefilter"': f'STATE_DIR="{state}"',
+                },
+            )
+            environment = flock_test_environment(root)
+
+            first = subprocess.run(
+                [wrapper, "signals"], check=False, env=environment
+            )
+            self.assertEqual(first.returncode, 0)
+            self.assertEqual(output.read_text(encoding="utf-8"), "signals")
+            output.unlink()
+
+            with lock_path.open("a+") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                waiting = subprocess.Popen(
+                    [wrapper, "publish-daily"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=environment,
+                )
+                time.sleep(0.15)
+                self.assertIsNone(waiting.poll())
+                (state / "maintenance").touch()
+                fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+            _, stderr = waiting.communicate(timeout=3)
+            self.assertEqual(waiting.returncode, 75, stderr)
+            self.assertFalse(output.exists())
+
+    def test_run_sh_rechecks_maintenance_after_waiting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            app_root = root / "app"
+            state.mkdir()
+            app_root.mkdir()
+            lock_path = state / "write.lock"
+            lock_path.touch()
+            copied_run = app_root / "run.sh"
+            executable_copy(
+                ROOT / "run.sh",
+                copied_run,
+                {
+                    'DEPLOY_STATE_DIR="/var/lib/noisefilter"':
+                        f'DEPLOY_STATE_DIR="{state}"',
+                    'if [ "$SCRIPT_DIR" = "/srv/noisefilter" ]; then':
+                        f'if [ "$SCRIPT_DIR" = "{app_root}" ]; then',
+                },
+            )
+            environment = flock_test_environment(root)
+
+            with lock_path.open("a+") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                waiting = subprocess.Popen(
+                    [copied_run, "help"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=environment,
+                )
+                time.sleep(0.15)
+                self.assertIsNone(waiting.poll())
+                (state / "maintenance").touch()
+                fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+            stdout, stderr = waiting.communicate(timeout=3)
+            self.assertEqual(waiting.returncode, 75, stderr)
+            self.assertNotIn("\u7528\u6cd5", stdout)
 
     def test_nginx_limits_admin_login_and_proxies_to_gunicorn(self):
         nginx = (DEPLOY / "noisefilter.nginx.conf").read_text(encoding="utf-8")
@@ -158,6 +356,7 @@ class DeploymentAssetTests(unittest.TestCase):
             )
             self.assertLess(existence_check, create_lock)
             self.assertIn("pgrep -u ubuntu -f '[r]un\\.sh( |$)'", block)
+            self.assertIn("pgrep -u ubuntu -f '[i]ngest_worker\\.py( |$)'", block)
             stop_web = block.index("sudo systemctl stop noisefilter")
             stop_cron = block.index("sudo systemctl stop cron")
             process_check = block.index("pgrep")
@@ -182,6 +381,13 @@ class DeploymentAssetTests(unittest.TestCase):
 
         for block in (routine, rollback):
             final_lock = block.rindex("exec 9>>/var/lib/noisefilter/write.lock")
+            activation_bypass = block.rindex(
+                "sudo install -m 0644 -o root -g root /dev/null "
+                "/run/noisefilter/activation.lock"
+            )
+            activation_lock = block.rindex(
+                "exec 8</run/noisefilter/activation.lock"
+            )
             remove_maintenance = block.rindex(
                 "sudo rm -f /var/lib/noisefilter/maintenance"
             )
@@ -190,14 +396,20 @@ class DeploymentAssetTests(unittest.TestCase):
                 block.rfind("sudo systemctl restart noisefilter"),
             )
             health_check = block.rindex("grep -q '<title>\u964d\u566a'")
+            start_cron = block.rindex("sudo systemctl start cron")
+            start_nginx = block.rindex("sudo systemctl start nginx")
             unlock = block.rindex("flock -u 9")
-            self.assertLess(final_lock, remove_maintenance)
-            self.assertLess(remove_maintenance, start_web)
+            self.assertLess(final_lock, activation_bypass)
+            self.assertLess(activation_bypass, activation_lock)
+            self.assertLess(activation_bypass, start_web)
             self.assertLess(start_web, health_check)
-            self.assertLess(health_check, unlock)
+            self.assertLess(health_check, start_cron)
+            self.assertLess(start_cron, remove_maintenance)
+            self.assertLess(remove_maintenance, start_nginx)
+            self.assertLess(start_nginx, unlock)
             failure = section(block, "activation_failed()", "exec 9>>")
             self.assertIn(
-                "sudo install -m 0640 -o ubuntu -g ubuntu /dev/null "
+                "sudo install -m 0640 -o root -g ubuntu /dev/null "
                 "/var/lib/noisefilter/maintenance",
                 failure,
             )
@@ -205,6 +417,10 @@ class DeploymentAssetTests(unittest.TestCase):
                 failure.index("sudo install -m 0640"),
                 failure.index("sudo systemctl stop noisefilter"),
             )
+            self.assertIn("flock -u 8", failure)
+            self.assertIn("sudo rm -f /run/noisefilter/activation.lock", failure)
+            self.assertIn("sudo systemctl stop cron", failure)
+            self.assertIn("trap", block[final_lock:unlock])
 
     def test_local_health_checks_are_bounded_and_retry_cold_starts(self):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
