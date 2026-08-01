@@ -4,6 +4,7 @@ Run: blog/.venv/bin/python blog/test_deploy_guard.py
 """
 
 import fcntl
+import os
 import sys
 import tempfile
 import threading
@@ -110,6 +111,89 @@ def test_production_rejects_busy_or_replaced_lock_inode():
             fcntl.flock(held.fileno(), fcntl.LOCK_UN)
         thread.join(timeout=3)
         assert result == ["rejected"]
+
+
+def test_worker_reuses_a_valid_inherited_lock_while_maintenance_drains():
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp)
+        lock_path = state / "write.lock"
+        lock_path.touch()
+        with production_lock(state, blocking=True) as parent_fd:
+            child_fd = os.dup(parent_fd)
+            (state / "maintenance").touch()
+            try:
+                with patch.dict(
+                    os.environ,
+                    {
+                        "NOISEFILTER_LOCK_HELD": "1",
+                        "NOISEFILTER_LOCK_FD": str(child_fd),
+                    },
+                    clear=False,
+                ):
+                    with deploy_guard.worker_writer_lock(
+                        app_root=Path("/srv/noisefilter"), state_dir=state
+                    ) as inherited_fd:
+                        assert inherited_fd == child_fd
+                    try:
+                        os.fstat(child_fd)
+                        raise AssertionError("worker leaked its inherited descriptor")
+                    except OSError:
+                        pass
+                    assert "NOISEFILTER_LOCK_HELD" not in os.environ
+                    assert "NOISEFILTER_LOCK_FD" not in os.environ
+            finally:
+                try:
+                    os.close(child_fd)
+                except OSError:
+                    pass
+
+
+def test_worker_rejects_an_inherited_fd_for_the_wrong_inode():
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp)
+        (state / "write.lock").touch()
+        wrong_path = state / "wrong.lock"
+        wrong_path.touch()
+        with wrong_path.open("a+") as wrong:
+            fcntl.flock(wrong.fileno(), fcntl.LOCK_EX)
+            with patch.dict(
+                os.environ,
+                {
+                    "NOISEFILTER_LOCK_HELD": "1",
+                    "NOISEFILTER_LOCK_FD": str(wrong.fileno()),
+                },
+                clear=False,
+            ):
+                try:
+                    with deploy_guard.worker_writer_lock(
+                        app_root=Path("/srv/noisefilter"), state_dir=state
+                    ):
+                        raise AssertionError("wrong inherited inode was accepted")
+                except deploy_guard.WriterUnavailable:
+                    pass
+
+
+def test_worker_rejects_an_unlocked_fd_for_the_stable_inode():
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp)
+        lock_path = state / "write.lock"
+        lock_path.touch()
+        with lock_path.open("a+") as unlocked:
+            with patch.dict(
+                os.environ,
+                {
+                    "NOISEFILTER_LOCK_HELD": "1",
+                    "NOISEFILTER_LOCK_FD": str(unlocked.fileno()),
+                },
+                clear=False,
+            ):
+                try:
+                    with deploy_guard.worker_writer_lock(
+                        app_root=Path("/srv/noisefilter"), state_dir=state
+                    ):
+                        raise AssertionError("unlocked inherited fd was accepted")
+                except deploy_guard.WriterUnavailable:
+                    pass
 
 
 def test_admin_durable_writes_degrade_before_mutating():

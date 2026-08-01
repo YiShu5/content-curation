@@ -1,10 +1,15 @@
 """Local ingest job state for adding YouTube videos to the deep library."""
 
+import fcntl
 import json
+import os
 import re
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+import deploy_guard
 
 
 ROOT = Path(__file__).parent.parent
@@ -37,8 +42,25 @@ def load_jobs():
         return {}
 
 
+@contextmanager
+def job_state_lock():
+    """Serialize the jobs file's complete read-modify-write transaction."""
+    jobs_dir = JOBS_PATH.parent
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = jobs_dir / f".{JOBS_PATH.name}.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(lock_path, flags, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
 def save_jobs(jobs):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    JOBS_PATH.parent.mkdir(parents=True, exist_ok=True)
     JOBS_PATH.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -47,12 +69,13 @@ def get_job(job_id):
 
 
 def update_job(job_id, **patch):
-    jobs = load_jobs()
-    job = dict(jobs.get(job_id) or {"job_id": job_id, "created_at": now_str()})
-    job.update(patch)
-    job["updated_at"] = now_str()
-    jobs[job_id] = job
-    save_jobs(jobs)
+    with job_state_lock():
+        jobs = load_jobs()
+        job = dict(jobs.get(job_id) or {"job_id": job_id, "created_at": now_str()})
+        job.update(patch)
+        job["updated_at"] = now_str()
+        jobs[job_id] = job
+        save_jobs(jobs)
     return job
 
 
@@ -83,10 +106,20 @@ def find_existing_archive(url):
 
 
 def launch_worker(job_id):
+    options = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    writer_fd = deploy_guard.current_writer_fd()
+    if type(writer_fd) is int:
+        environment = os.environ.copy()
+        environment["NOISEFILTER_LOCK_HELD"] = "1"
+        environment["NOISEFILTER_LOCK_FD"] = str(writer_fd)
+        options["env"] = environment
+        options["pass_fds"] = (writer_fd,)
     subprocess.Popen(
         [str(Path(__file__).parent / ".venv" / "bin" / "python"), str(Path(__file__).parent / "ingest_worker.py"), job_id],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        **options,
     )
 
 

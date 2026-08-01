@@ -21,16 +21,59 @@ if [ "$SCRIPT_DIR" = "/srv/noisefilter" ]; then
   fi
 fi
 if command -v flock >/dev/null 2>&1 && [ -e "$DEPLOY_WRITE_LOCK" ]; then
-  if [ -e "$DEPLOY_MAINTENANCE_FLAG" ]; then
-    printf '[maintenance] deployment in progress; retry later\n' >&2
-    exit 75
-  fi
   if [ -n "${NOISEFILTER_LOCK_HELD:-}" ]; then
-    if ! { : >&9; } 2>/dev/null; then
+    NOISEFILTER_LOCK_FD="${NOISEFILTER_LOCK_FD:-9}"
+    case "$NOISEFILTER_LOCK_FD" in
+      ''|*[!0-9]*)
+        printf '[lock] inherited writer lock is unavailable; refusing to run\n' >&2
+        exit 75
+        ;;
+    esac
+    if [ -x "$SCRIPT_DIR/blog/.venv/bin/python" ]; then
+      lock_check_python="$SCRIPT_DIR/blog/.venv/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+      lock_check_python="$(command -v python3)"
+    elif command -v python >/dev/null 2>&1; then
+      lock_check_python="$(command -v python)"
+    else
+      printf '[lock] inherited writer lock is unavailable; refusing to run\n' >&2
+      exit 75
+    fi
+    if ! "$lock_check_python" -c \
+      'import fcntl, os, stat, sys
+descriptor = int(sys.argv[1])
+lock_path = sys.argv[2]
+opened = os.fstat(descriptor)
+current = os.stat(lock_path, follow_symlinks=False)
+if not (stat.S_ISREG(opened.st_mode) and stat.S_ISREG(current.st_mode)
+        and (opened.st_dev, opened.st_ino) == (current.st_dev, current.st_ino)):
+    raise SystemExit(1)
+flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+probe = os.open(lock_path, flags)
+try:
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        raise SystemExit(1)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, OSError):
+        raise SystemExit(1)
+finally:
+    os.close(probe)' \
+      "$NOISEFILTER_LOCK_FD" "$DEPLOY_WRITE_LOCK" 2>/dev/null \
+      || ! flock -n "$NOISEFILTER_LOCK_FD"; then
       printf '[lock] inherited writer lock is unavailable; refusing to run\n' >&2
       exit 75
     fi
   else
+    if [ -e "$DEPLOY_MAINTENANCE_FLAG" ]; then
+      printf '[maintenance] deployment in progress; retry later\n' >&2
+      exit 75
+    fi
     exec 9>>"$DEPLOY_WRITE_LOCK"
     flock -x 9
     if [ -e "$DEPLOY_MAINTENANCE_FLAG" ]; then
@@ -38,6 +81,7 @@ if command -v flock >/dev/null 2>&1 && [ -e "$DEPLOY_WRITE_LOCK" ]; then
       exit 75
     fi
     export NOISEFILTER_LOCK_HELD=1
+    export NOISEFILTER_LOCK_FD=9
   fi
 fi
 
