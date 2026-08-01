@@ -147,13 +147,19 @@ sudo certbot renew --dry-run
 ## Routine code update
 
 Do not publish, revise an issue, or run a manual `run.sh` command during this
-window. First put the server in maintenance, stop both normal writer sources,
-wait for any already-running `run.sh`, and create a paired pre-release backup.
+window. First put the server in maintenance and stop public routing. Keep Web
+and cron running while the global writer lock waits for existing work to finish;
+the marker rejects new HTTP and cron writes. After the lock and process checks
+confirm quiescence, stop Web and cron and create a paired pre-release backup.
 Keep the printed `PREVIOUS_RELEASE` value with the release record:
 
 Before creating the maintenance marker, stage and install the small control
 plane from the deployment computer. Its systemd drop-in and cron wrapper live
-outside `/srv/noisefilter`, so a code rollback cannot remove the guard:
+outside `/srv/noisefilter`, so a code rollback cannot remove the guard. The
+drop-in also resets legacy `ConditionPathExists` and `StateDirectory` settings
+from a restored service unit before applying the stable `ExecCondition`; do not
+remove those empty assignments. The installer, not systemd, owns creation and
+permissions for the persistent state directory:
 
 ```bash
 SSH_KEY="$HOME/.ssh/codex_yishucc_ed25519"
@@ -197,8 +203,6 @@ sudo test -e /var/lib/noisefilter/write.lock || \
 sudo chown ubuntu:ubuntu /var/lib/noisefilter/write.lock
 sudo chmod 0660 /var/lib/noisefilter/write.lock
 sudo install -m 0640 -o root -g ubuntu /dev/null /var/lib/noisefilter/maintenance
-sudo systemctl stop noisefilter
-sudo systemctl stop cron
 sudo systemctl stop nginx
 exec 9>>/var/lib/noisefilter/write.lock
 flock -x 9
@@ -210,6 +214,8 @@ if pgrep -u ubuntu -f '[i]ngest_worker\.py( |$)' >/dev/null; then
   printf 'An ingest worker is still running; wait for it to finish, then retry.\n' >&2
   exit 1
 fi
+sudo systemctl stop cron
+sudo systemctl stop noisefilter
 PREVIOUS_RELEASE="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_DIR="/var/backups/noisefilter/$PREVIOUS_RELEASE"
 sudo install -d -m 0700 "$BACKUP_DIR"
@@ -260,12 +266,12 @@ activation_failed() {
   trap - EXIT HUP INT TERM
   printf 'release health check failed; Web remains stopped and maintenance stays active.\n' >&2
   sudo install -m 0640 -o root -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+  sudo systemctl stop nginx || true
+  sudo systemctl stop cron || true
+  sudo systemctl stop noisefilter || true
   flock -u 8 || true
   exec 8>&-
   sudo rm -f /run/noisefilter/activation.lock
-  sudo systemctl stop cron || true
-  sudo systemctl stop nginx || true
-  sudo systemctl stop noisefilter || true
   flock -u 9 || true
   exec 9>&-
   exit "$status"
@@ -286,24 +292,24 @@ if ! curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-
   activation_failed
 fi
 sudo systemctl start cron || activation_failed
-sudo systemctl is-active cron noisefilter || activation_failed
+sudo systemctl start nginx || activation_failed
+sudo systemctl is-active cron nginx noisefilter || activation_failed
 sudo rm -f /var/lib/noisefilter/maintenance
 flock -u 8
 exec 8>&-
 sudo rm -f /run/noisefilter/activation.lock
-sudo systemctl start nginx || activation_failed
-sudo systemctl is-active cron nginx noisefilter || activation_failed
 flock -u 9
 exec 9>&-
 trap - EXIT HUP INT TERM
 ```
 
-The persistent marker remains present throughout Web health checks. The guarded
-unit starts only while the activation shell holds a root-created lock under
-`/run`; a stale file is not enough, and shell death or reboot releases that lock
-without removing maintenance. If activation fails, the trap restores
-maintenance and stops Web, cron, and Nginx. Use the rollback below; do not merely
-remove the marker after a failed health check.
+The persistent marker remains present throughout Web health checks and until
+Web, cron, and Nginx are all confirmed active. The guarded unit starts only
+while the activation shell holds a root-created lock under `/run`; a stale file
+is not enough, and shell death or reboot releases that lock without removing
+maintenance. If activation fails, the trap restores maintenance and stops
+Nginx, cron, and Web before releasing the activation or global writer lock. Use
+the rollback below; do not merely remove the marker after a failed health check.
 
 ## Checks and logs
 
@@ -355,20 +361,18 @@ sudo test -e /var/lib/noisefilter/write.lock || \
 sudo chown ubuntu:ubuntu /var/lib/noisefilter/write.lock
 sudo chmod 0660 /var/lib/noisefilter/write.lock
 sudo install -m 0640 -o root -g ubuntu /dev/null /var/lib/noisefilter/maintenance
-sudo systemctl stop noisefilter
-sudo systemctl stop cron
 sudo systemctl stop nginx
 activation_failed() {
   status="${1:-1}"
   trap - EXIT HUP INT TERM
   printf 'rollback health check failed; Web remains stopped and maintenance stays active.\n' >&2
   sudo install -m 0640 -o root -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+  sudo systemctl stop nginx || true
+  sudo systemctl stop cron || true
+  sudo systemctl stop noisefilter || true
   flock -u 8 || true
   exec 8>&-
   sudo rm -f /run/noisefilter/activation.lock
-  sudo systemctl stop cron || true
-  sudo systemctl stop nginx || true
-  sudo systemctl stop noisefilter || true
   flock -u 9 || true
   exec 9>&-
   exit "$status"
@@ -383,6 +387,8 @@ if pgrep -u ubuntu -f '[i]ngest_worker\.py( |$)' >/dev/null; then
   printf 'An ingest worker is still running; wait for it to finish, then retry.\n' >&2
   exit 1
 fi
+sudo systemctl stop cron
+sudo systemctl stop noisefilter
 sudo install -d -m 0700 "$SAFETY_DIR"
 sudo install -m 0644 /etc/systemd/system/noisefilter.service "$SAFETY_DIR/noisefilter.service"
 sudo install -m 0644 /etc/nginx/sites-available/noisefilter "$SAFETY_DIR/noisefilter.nginx.conf"
@@ -431,13 +437,12 @@ if ! curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-
   activation_failed
 fi
 sudo systemctl start cron || activation_failed
-sudo systemctl is-active cron noisefilter || activation_failed
+sudo systemctl start nginx || activation_failed
+sudo systemctl is-active cron nginx noisefilter || activation_failed
 sudo rm -f /var/lib/noisefilter/maintenance
 flock -u 8
 exec 8>&-
 sudo rm -f /run/noisefilter/activation.lock
-sudo systemctl start nginx || activation_failed
-sudo systemctl is-active cron nginx noisefilter || activation_failed
 flock -u 9
 exec 9>&-
 trap - EXIT HUP INT TERM

@@ -40,6 +40,11 @@ maintenance，再执行当前 release 的 `run.sh`。不要把前三条改回直
 `./run.sh`；否则旧版本回滚会绕过维护状态。每次发布前，部署手册会主动
 检测并拒绝仍含直接 `run.sh` writer 的 crontab。
 
+Web 服务另由 `/etc/systemd/system/noisefilter.service.d/10-maintenance.conf`
+中的稳定 `ExecCondition` 守门。该 drop-in 的空 `ConditionPathExists=` 与
+`StateDirectory=` 是有意清除旧版 unit 遗留配置，确保回滚后仍由稳定守门器
+统一判断 maintenance/activation lock；不要删除或改回由 systemd 创建状态目录。
+
 **8:35 不是随便选的**：今日信号的 freshness 窗口锚定在每日 8:30 投递时间，
 8:30 之后生成的缓存全天新鲜；早于 8:30 生成会在 8:30 被判过期。
 

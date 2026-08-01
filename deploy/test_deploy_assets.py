@@ -1,6 +1,7 @@
 import fcntl
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -34,10 +35,13 @@ def flock_test_environment(root):
     helper = bin_dir / "flock"
     helper.write_text(
         "#!/usr/bin/env python3\n"
-        "import fcntl, sys\n"
+        "import fcntl, os, sys\n"
         "operation = fcntl.LOCK_UN if '-u' in sys.argv else fcntl.LOCK_EX\n"
         "operation |= fcntl.LOCK_NB if '-n' in sys.argv else 0\n"
         "try:\n"
+        "    ready = os.environ.get('FLOCK_TEST_READY_FILE')\n"
+        "    if ready and '-u' not in sys.argv:\n"
+        "        open(ready, 'w').close()\n"
         "    fcntl.flock(int(sys.argv[-1]), operation)\n"
         "except BlockingIOError:\n"
         "    raise SystemExit(1)\n",
@@ -47,6 +51,31 @@ def flock_test_environment(root):
     environment = os.environ.copy()
     environment["PATH"] = f"{bin_dir}:{environment.get('PATH', '')}"
     return environment
+
+
+def wait_for_path(path, process, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return True
+        if process.poll() is not None:
+            return False
+        time.sleep(0.01)
+    return path.exists()
+
+
+def terminate_process_group(process):
+    if process is None or process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        process.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
 
 
 class DeploymentAssetTests(unittest.TestCase):
@@ -112,6 +141,21 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn("production writer lock is unavailable", run_sh)
         self.assertIn("exit 75", run_sh)
 
+    def test_stable_drop_in_neutralizes_legacy_unit_state_guards(self):
+        drop_in = (DEPLOY / "noisefilter-maintenance.conf").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertRegex(
+            drop_in,
+            r"(?m)^\[Unit\]\nConditionPathExists=[ \t]*$",
+        )
+        self.assertRegex(
+            drop_in,
+            r"(?m)^\[Service\]\nStateDirectory=[ \t]*\n"
+            r"ExecCondition=/usr/local/sbin/noisefilter-start-guard$",
+        )
+
     def test_stable_start_guard_requires_lock_and_rejects_rebooted_maintenance(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -171,6 +215,7 @@ class DeploymentAssetTests(unittest.TestCase):
             )
             fake_run.chmod(0o755)
             wrapper = root / "noisefilter-run"
+            ready = root / "flock-ready"
             executable_copy(
                 DEPLOY / "noisefilter-run-guard.sh",
                 wrapper,
@@ -187,21 +232,30 @@ class DeploymentAssetTests(unittest.TestCase):
             self.assertEqual(first.returncode, 0)
             self.assertEqual(output.read_text(encoding="utf-8"), "signals")
             output.unlink()
+            environment["FLOCK_TEST_READY_FILE"] = str(ready)
 
-            with lock_path.open("a+") as held:
-                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
-                waiting = subprocess.Popen(
-                    [wrapper, "publish-daily"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    env=environment,
-                )
-                time.sleep(0.15)
-                self.assertIsNone(waiting.poll())
-                (state / "maintenance").touch()
-                fcntl.flock(held.fileno(), fcntl.LOCK_UN)
-            _, stderr = waiting.communicate(timeout=3)
+            waiting = None
+            try:
+                with lock_path.open("a+") as held:
+                    fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                    waiting = subprocess.Popen(
+                        [wrapper, "publish-daily"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        env=environment,
+                        start_new_session=True,
+                    )
+                    self.assertTrue(
+                        wait_for_path(ready, waiting),
+                        "cron wrapper did not reach the writer lock",
+                    )
+                    self.assertIsNone(waiting.poll())
+                    (state / "maintenance").touch()
+                    fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+                _, stderr = waiting.communicate(timeout=10)
+            finally:
+                terminate_process_group(waiting)
             self.assertEqual(waiting.returncode, 75, stderr)
             self.assertFalse(output.exists())
 
@@ -215,6 +269,7 @@ class DeploymentAssetTests(unittest.TestCase):
             lock_path = state / "write.lock"
             lock_path.touch()
             copied_run = app_root / "run.sh"
+            ready = root / "flock-ready"
             executable_copy(
                 ROOT / "run.sh",
                 copied_run,
@@ -226,21 +281,30 @@ class DeploymentAssetTests(unittest.TestCase):
                 },
             )
             environment = flock_test_environment(root)
+            environment["FLOCK_TEST_READY_FILE"] = str(ready)
 
-            with lock_path.open("a+") as held:
-                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
-                waiting = subprocess.Popen(
-                    [copied_run, "help"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    env=environment,
-                )
-                time.sleep(0.15)
-                self.assertIsNone(waiting.poll())
-                (state / "maintenance").touch()
-                fcntl.flock(held.fileno(), fcntl.LOCK_UN)
-            stdout, stderr = waiting.communicate(timeout=3)
+            waiting = None
+            try:
+                with lock_path.open("a+") as held:
+                    fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                    waiting = subprocess.Popen(
+                        [copied_run, "help"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        env=environment,
+                        start_new_session=True,
+                    )
+                    self.assertTrue(
+                        wait_for_path(ready, waiting),
+                        "run.sh did not reach the writer lock",
+                    )
+                    self.assertIsNone(waiting.poll())
+                    (state / "maintenance").touch()
+                    fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+                stdout, stderr = waiting.communicate(timeout=10)
+            finally:
+                terminate_process_group(waiting)
             self.assertEqual(waiting.returncode, 75, stderr)
             self.assertNotIn("\u7528\u6cd5", stdout)
 
@@ -347,6 +411,10 @@ class DeploymentAssetTests(unittest.TestCase):
         routine = section(readme, "## Routine code update", "## Checks and logs")
         rollback = section(readme, "## Rollback")
         for block in (routine, rollback):
+            maintenance = block.index(
+                "sudo install -m 0640 -o root -g ubuntu /dev/null "
+                "/var/lib/noisefilter/maintenance"
+            )
             existence_check = block.index(
                 "sudo test -e /var/lib/noisefilter/write.lock ||"
             )
@@ -357,10 +425,28 @@ class DeploymentAssetTests(unittest.TestCase):
             self.assertLess(existence_check, create_lock)
             self.assertIn("pgrep -u ubuntu -f '[r]un\\.sh( |$)'", block)
             self.assertIn("pgrep -u ubuntu -f '[i]ngest_worker\\.py( |$)'", block)
-            stop_web = block.index("sudo systemctl stop noisefilter")
-            stop_cron = block.index("sudo systemctl stop cron")
-            process_check = block.index("pgrep")
+            stop_nginx = block.index("sudo systemctl stop nginx")
+            open_lock = block.index(
+                "exec 9>>/var/lib/noisefilter/write.lock"
+            )
+            acquire_lock = block.index("flock -x 9")
+            process_check = block.index("if pgrep")
             first_backup = block.index("-czf")
+            drained_window = block[process_check:first_backup]
+            self.assertIn("sudo systemctl stop cron", drained_window)
+            self.assertIn("sudo systemctl stop noisefilter", drained_window)
+            stop_cron = process_check + drained_window.index(
+                "sudo systemctl stop cron"
+            )
+            stop_web = process_check + drained_window.index(
+                "sudo systemctl stop noisefilter"
+            )
+            self.assertLess(maintenance, stop_nginx)
+            self.assertLess(stop_nginx, open_lock)
+            self.assertLess(open_lock, acquire_lock)
+            self.assertLess(acquire_lock, process_check)
+            self.assertLess(process_check, stop_cron)
+            self.assertLess(process_check, stop_web)
             self.assertLess(stop_web, first_backup)
             self.assertLess(stop_cron, first_backup)
             self.assertLess(process_check, first_backup)
@@ -374,7 +460,7 @@ class DeploymentAssetTests(unittest.TestCase):
                 block.index("sudo rm -f /var/lib/noisefilter/maintenance"),
             )
 
-    def test_activation_is_locked_and_restores_maintenance_on_failure(self):
+    def test_activation_brings_all_services_up_before_leaving_maintenance(self):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
         routine = section(readme, "## Routine code update", "## Checks and logs")
         rollback = section(readme, "## Rollback")
@@ -398,15 +484,27 @@ class DeploymentAssetTests(unittest.TestCase):
             health_check = block.rindex("grep -q '<title>\u964d\u566a'")
             start_cron = block.rindex("sudo systemctl start cron")
             start_nginx = block.rindex("sudo systemctl start nginx")
+            active_services = block.rindex(
+                "sudo systemctl is-active cron nginx noisefilter"
+            )
             unlock = block.rindex("flock -u 9")
             self.assertLess(final_lock, activation_bypass)
             self.assertLess(activation_bypass, activation_lock)
             self.assertLess(activation_bypass, start_web)
             self.assertLess(start_web, health_check)
             self.assertLess(health_check, start_cron)
-            self.assertLess(start_cron, remove_maintenance)
-            self.assertLess(remove_maintenance, start_nginx)
-            self.assertLess(start_nginx, unlock)
+            self.assertLess(start_cron, start_nginx)
+            self.assertLess(start_nginx, active_services)
+            self.assertLess(active_services, remove_maintenance)
+            self.assertLess(remove_maintenance, unlock)
+            self.assertIn("trap", block[final_lock:unlock])
+
+    def test_activation_failure_stops_services_before_releasing_locks(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        rollback = section(readme, "## Rollback")
+
+        for block in (routine, rollback):
             failure = section(block, "activation_failed()", "exec 9>>")
             self.assertIn(
                 "sudo install -m 0640 -o root -g ubuntu /dev/null "
@@ -417,10 +515,22 @@ class DeploymentAssetTests(unittest.TestCase):
                 failure.index("sudo install -m 0640"),
                 failure.index("sudo systemctl stop noisefilter"),
             )
+            stop_nginx = failure.index("sudo systemctl stop nginx")
+            stop_cron = failure.index("sudo systemctl stop cron")
+            stop_web = failure.index("sudo systemctl stop noisefilter")
+            unlock_activation = failure.index("flock -u 8")
+            remove_activation = failure.index(
+                "sudo rm -f /run/noisefilter/activation.lock"
+            )
+            unlock_writer = failure.index("flock -u 9")
+            self.assertLess(stop_nginx, unlock_activation)
+            self.assertLess(stop_cron, unlock_activation)
+            self.assertLess(stop_web, unlock_activation)
+            self.assertLess(unlock_activation, remove_activation)
+            self.assertLess(remove_activation, unlock_writer)
             self.assertIn("flock -u 8", failure)
             self.assertIn("sudo rm -f /run/noisefilter/activation.lock", failure)
             self.assertIn("sudo systemctl stop cron", failure)
-            self.assertIn("trap", block[final_lock:unlock])
 
     def test_local_health_checks_are_bounded_and_retry_cold_starts(self):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
