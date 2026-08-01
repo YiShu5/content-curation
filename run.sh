@@ -5,11 +5,21 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Production deploys create this lock outside the rsync target. The re-entrant
-# marker prevents daily-brief's nested run.sh calls from deadlocking. Local
-# development remains unchanged on systems without flock or the provisioned lock.
-DEPLOY_WRITE_LOCK="/var/lock/noisefilter-write.lock"
-DEPLOY_MAINTENANCE_FLAG="/var/lock/noisefilter-maintenance"
+# Production deploys create this persistent state outside the rsync target. The
+# re-entrant marker prevents daily-brief's nested run.sh calls from deadlocking.
+# Local development remains unchanged, while production fails closed if its
+# reboot-persistent lock cannot be used.
+DEPLOY_STATE_DIR="/var/lib/noisefilter"
+DEPLOY_WRITE_LOCK="$DEPLOY_STATE_DIR/write.lock"
+DEPLOY_MAINTENANCE_FLAG="$DEPLOY_STATE_DIR/maintenance"
+if [ "$SCRIPT_DIR" = "/srv/noisefilter" ]; then
+  if ! command -v flock >/dev/null 2>&1 \
+    || [ ! -d "$DEPLOY_STATE_DIR" ] \
+    || [ ! -e "$DEPLOY_WRITE_LOCK" ]; then
+    printf '[lock] production writer lock is unavailable; refusing to run\n' >&2
+    exit 75
+  fi
+fi
 if command -v flock >/dev/null 2>&1 && [ -e "$DEPLOY_WRITE_LOCK" ]; then
   if [ -e "$DEPLOY_MAINTENANCE_FLAG" ] && [ "${NOISEFILTER_MAINTENANCE_BYPASS:-0}" != "1" ]; then
     printf '[maintenance] deployment in progress; retry later\n' >&2

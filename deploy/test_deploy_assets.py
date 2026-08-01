@@ -26,6 +26,26 @@ class DeploymentAssetTests(unittest.TestCase):
         self.assertIn("--bind 127.0.0.1:5055", unit)
         self.assertNotIn("--bind 0.0.0.0", unit)
 
+    def test_maintenance_state_survives_reboot_and_production_fails_closed(self):
+        unit = (DEPLOY / "noisefilter.service").read_text(encoding="utf-8")
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        run_sh = (ROOT / "run.sh").read_text(encoding="utf-8")
+
+        self.assertIn("StateDirectory=noisefilter", unit)
+        self.assertIn("StateDirectoryMode=0750", unit)
+        self.assertIn(
+            "ConditionPathExists=!/var/lib/noisefilter/maintenance", unit
+        )
+        self.assertIn(
+            "install -d -o ubuntu -g ubuntu -m 0750 /var/lib/noisefilter",
+            readme,
+        )
+        self.assertNotIn("/var/lock/noisefilter", readme)
+        self.assertIn('DEPLOY_STATE_DIR="/var/lib/noisefilter"', run_sh)
+        self.assertIn('if [ "$SCRIPT_DIR" = "/srv/noisefilter" ]; then', run_sh)
+        self.assertIn("production writer lock is unavailable", run_sh)
+        self.assertIn("exit 75", run_sh)
+
     def test_nginx_limits_admin_login_and_proxies_to_gunicorn(self):
         nginx = (DEPLOY / "noisefilter.nginx.conf").read_text(encoding="utf-8")
         self.assertIn("server_name yishucc.top www.yishucc.top;", nginx)
@@ -130,11 +150,11 @@ class DeploymentAssetTests(unittest.TestCase):
         rollback = section(readme, "## Rollback")
         for block in (routine, rollback):
             existence_check = block.index(
-                "sudo test -e /var/lock/noisefilter-write.lock ||"
+                "sudo test -e /var/lib/noisefilter/write.lock ||"
             )
             create_lock = block.index(
                 "sudo install -m 0660 -o ubuntu -g ubuntu /dev/null "
-                "/var/lock/noisefilter-write.lock"
+                "/var/lib/noisefilter/write.lock"
             )
             self.assertLess(existence_check, create_lock)
             self.assertIn("pgrep -u ubuntu -f '[r]un\\.sh( |$)'", block)
@@ -152,8 +172,53 @@ class DeploymentAssetTests(unittest.TestCase):
             self.assertLess(block.index("flock -u 9"), block.index("sudo systemctl start cron"))
             self.assertLess(
                 block.index("health check failed"),
-                block.index("sudo rm -f /var/lock/noisefilter-maintenance"),
+                block.index("sudo rm -f /var/lib/noisefilter/maintenance"),
             )
+
+    def test_activation_is_locked_and_restores_maintenance_on_failure(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        routine = section(readme, "## Routine code update", "## Checks and logs")
+        rollback = section(readme, "## Rollback")
+
+        for block in (routine, rollback):
+            final_lock = block.rindex("exec 9>>/var/lib/noisefilter/write.lock")
+            remove_maintenance = block.rindex(
+                "sudo rm -f /var/lib/noisefilter/maintenance"
+            )
+            start_web = max(
+                block.rfind("sudo systemctl start noisefilter"),
+                block.rfind("sudo systemctl restart noisefilter"),
+            )
+            health_check = block.rindex("grep -q '<title>\u964d\u566a'")
+            unlock = block.rindex("flock -u 9")
+            self.assertLess(final_lock, remove_maintenance)
+            self.assertLess(remove_maintenance, start_web)
+            self.assertLess(start_web, health_check)
+            self.assertLess(health_check, unlock)
+            failure = section(block, "activation_failed()", "exec 9>>")
+            self.assertIn(
+                "sudo install -m 0640 -o ubuntu -g ubuntu /dev/null "
+                "/var/lib/noisefilter/maintenance",
+                failure,
+            )
+            self.assertLess(
+                failure.index("sudo install -m 0640"),
+                failure.index("sudo systemctl stop noisefilter"),
+            )
+
+    def test_local_health_checks_are_bounded_and_retry_cold_starts(self):
+        readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+        health_lines = [
+            line
+            for line in readme.splitlines()
+            if "curl " in line and "http://127.0.0.1:5055/" in line
+        ]
+        self.assertEqual(len(health_lines), 3)
+        for line in health_lines:
+            self.assertIn("--retry 4", line)
+            self.assertIn("--retry-connrefused", line)
+            self.assertIn("--connect-timeout 2", line)
+            self.assertIn("--max-time 8", line)
 
     def test_required_release_commands_are_provisioned_and_preflighted(self):
         readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
@@ -166,7 +231,7 @@ class DeploymentAssetTests(unittest.TestCase):
         rollback = section(readme, "## Rollback")
         for block in (routine, rollback):
             preflight = block.index("for required_command in")
-            maintenance = block.index("noisefilter-maintenance")
+            maintenance = block.index("/var/lib/noisefilter/maintenance")
             self.assertLess(preflight, maintenance)
             for command in ("curl", "flock", "grep", "pgrep", "rsync", "tar"):
                 self.assertIn(command, block[preflight:maintenance])
@@ -188,7 +253,8 @@ class DeploymentAssetTests(unittest.TestCase):
 
     def test_run_sh_uses_the_shared_writer_lock_when_deployed(self):
         run_sh = (ROOT / "run.sh").read_text(encoding="utf-8")
-        self.assertIn("/var/lock/noisefilter-write.lock", run_sh)
+        self.assertIn('DEPLOY_STATE_DIR="/var/lib/noisefilter"', run_sh)
+        self.assertIn('DEPLOY_WRITE_LOCK="$DEPLOY_STATE_DIR/write.lock"', run_sh)
         self.assertIn("NOISEFILTER_LOCK_HELD", run_sh)
         self.assertIn("flock -x", run_sh)
 

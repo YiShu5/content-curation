@@ -21,10 +21,11 @@ sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl nginx procps python3-venv python3-pip rsync util-linux certbot python3-certbot-nginx
 sudo install -d -o ubuntu -g ubuntu -m 0755 /srv/noisefilter
 install -d -m 0755 /srv/noisefilter/archive /srv/noisefilter/blog/data
-sudo test -e /var/lock/noisefilter-write.lock || \
-  sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lock/noisefilter-write.lock
-sudo chown ubuntu:ubuntu /var/lock/noisefilter-write.lock
-sudo chmod 0660 /var/lock/noisefilter-write.lock
+sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/noisefilter
+sudo test -e /var/lib/noisefilter/write.lock || \
+  sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/write.lock
+sudo chown ubuntu:ubuntu /var/lib/noisefilter/write.lock
+sudo chmod 0660 /var/lib/noisefilter/write.lock
 ```
 
 Run from the repository on the deployment computer:
@@ -157,14 +158,15 @@ for required_command in curl flock grep pgrep rsync tar; do
     exit 1
   fi
 done
-sudo test -e /var/lock/noisefilter-write.lock || \
-  sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lock/noisefilter-write.lock
-sudo chown ubuntu:ubuntu /var/lock/noisefilter-write.lock
-sudo chmod 0660 /var/lock/noisefilter-write.lock
-sudo install -m 0644 /dev/null /var/lock/noisefilter-maintenance
+sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/noisefilter
+sudo test -e /var/lib/noisefilter/write.lock || \
+  sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/write.lock
+sudo chown ubuntu:ubuntu /var/lib/noisefilter/write.lock
+sudo chmod 0660 /var/lib/noisefilter/write.lock
+sudo install -m 0640 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/maintenance
 sudo systemctl stop noisefilter
 sudo systemctl stop cron
-exec 9>>/var/lock/noisefilter-write.lock
+exec 9>>/var/lib/noisefilter/write.lock
 flock -x 9
 if pgrep -u ubuntu -f '[r]un\.sh( |$)' >/dev/null; then
   printf 'A writer is still running; wait for it to finish, then retry.\n' >&2
@@ -214,15 +216,25 @@ sudo install -m 0755 /srv/noisefilter/deploy/noisefilter-certbot-deploy-hook.sh 
   /etc/letsencrypt/renewal-hooks/deploy/noisefilter-reload-nginx
 sudo install -m 0755 /srv/noisefilter/deploy/apply-runtime-config.sh /usr/local/sbin/noisefilter-apply-runtime-config
 sudo /usr/local/sbin/noisefilter-apply-runtime-config /srv/noisefilter
-sudo systemctl start noisefilter
-sudo systemctl is-active noisefilter
-if ! curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-release-home.html \
-  || ! grep -q '<title>降噪' /tmp/noisefilter-release-home.html; then
+activation_failed() {
   printf 'release health check failed; Web remains stopped and maintenance stays active.\n' >&2
-  sudo systemctl stop noisefilter
+  sudo install -m 0640 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+  sudo systemctl stop noisefilter || true
+  flock -u 9 || true
+  exec 9>&-
   exit 1
+}
+exec 9>>/var/lib/noisefilter/write.lock
+flock -x 9
+sudo rm -f /var/lib/noisefilter/maintenance
+sudo systemctl start noisefilter || activation_failed
+sudo systemctl is-active noisefilter || activation_failed
+if ! curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 8 -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-release-home.html \
+  || ! grep -q '<title>降噪' /tmp/noisefilter-release-home.html; then
+  activation_failed
 fi
-sudo rm -f /var/lock/noisefilter-maintenance
+flock -u 9
+exec 9>&-
 sudo systemctl start cron
 sudo systemctl is-active cron nginx noisefilter
 ```
@@ -238,7 +250,7 @@ sudo systemctl is-active noisefilter nginx
 sudo systemctl is-enabled noisefilter nginx
 sudo journalctl -u noisefilter -n 100 --no-pager
 sudo nginx -t
-curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-app.html
+curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 8 -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-app.html
 ```
 
 ## Rollback
@@ -267,14 +279,23 @@ sudo test -s "$ROLLBACK_DIR/code.tar.gz"
 sudo test -s "$ROLLBACK_DIR/daily_issues.tar.gz"
 sudo test -s "$ROLLBACK_DIR/noisefilter.service"
 sudo test -s "$ROLLBACK_DIR/noisefilter.nginx.conf"
-sudo test -e /var/lock/noisefilter-write.lock || \
-  sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lock/noisefilter-write.lock
-sudo chown ubuntu:ubuntu /var/lock/noisefilter-write.lock
-sudo chmod 0660 /var/lock/noisefilter-write.lock
-sudo install -m 0644 /dev/null /var/lock/noisefilter-maintenance
+sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/noisefilter
+sudo test -e /var/lib/noisefilter/write.lock || \
+  sudo install -m 0660 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/write.lock
+sudo chown ubuntu:ubuntu /var/lib/noisefilter/write.lock
+sudo chmod 0660 /var/lib/noisefilter/write.lock
+sudo install -m 0640 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/maintenance
 sudo systemctl stop noisefilter
 sudo systemctl stop cron
-exec 9>>/var/lock/noisefilter-write.lock
+activation_failed() {
+  printf 'rollback health check failed; Web remains stopped and maintenance stays active.\n' >&2
+  sudo install -m 0640 -o ubuntu -g ubuntu /dev/null /var/lib/noisefilter/maintenance
+  sudo systemctl stop noisefilter || true
+  flock -u 9 || true
+  exec 9>&-
+  exit 1
+}
+exec 9>>/var/lib/noisefilter/write.lock
 flock -x 9
 if pgrep -u ubuntu -f '[r]un\.sh( |$)' >/dev/null; then
   printf 'A writer is still running; wait for it to finish, then retry.\n' >&2
@@ -314,17 +335,15 @@ sudo rsync -a "$ISSUES_STAGE/daily_issues/" /srv/noisefilter/blog/data/daily_iss
 sudo chown -R ubuntu:ubuntu /srv/noisefilter/blog/data/daily_issues
 /srv/noisefilter/blog/.venv/bin/pip install -r /srv/noisefilter/blog/requirements.txt
 sudo /usr/local/sbin/noisefilter-apply-runtime-config "$RUNTIME_STAGE"
-sudo systemctl restart noisefilter
-sudo systemctl is-active noisefilter
-if ! curl -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-rollback-home.html \
+sudo rm -f /var/lib/noisefilter/maintenance
+sudo systemctl restart noisefilter || activation_failed
+sudo systemctl is-active noisefilter || activation_failed
+if ! curl --noproxy '*' --retry 4 --retry-connrefused --retry-delay 1 --connect-timeout 2 --max-time 8 -fsS http://127.0.0.1:5055/ -o /tmp/noisefilter-rollback-home.html \
   || ! grep -q '<title>降噪' /tmp/noisefilter-rollback-home.html; then
-  printf 'rollback health check failed; Web remains stopped and maintenance stays active.\n' >&2
-  sudo systemctl stop noisefilter
-  exit 1
+  activation_failed
 fi
 flock -u 9
 exec 9>&-
-sudo rm -f /var/lock/noisefilter-maintenance
 sudo systemctl start cron
 sudo systemctl is-active cron nginx noisefilter
 sudo rm -rf "$CODE_STAGE" "$ISSUES_STAGE" "$RUNTIME_STAGE"
