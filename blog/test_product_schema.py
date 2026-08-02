@@ -36,7 +36,19 @@ def test_score_dimensions_are_current_three_axis():
     print("✓ score dimensions schema")
 
 
+def test_score_verdict_labels_and_order_come_from_product_schema():
+    assert schema.SCORE_VERDICTS == (
+        "必读", "强烈推荐", "推荐", "一般", "可跳过",
+    )
+    assert schema.normalize_score_verdict("强烈推荐") == "强烈推荐"
+    assert schema.normalize_score_verdict(" 推荐 ") == "推荐"
+    assert schema.normalize_score_verdict("超级推荐") == ""
+    assert schema.normalize_score_verdict(None) == ""
+    print("✓ score verdict schema")
+
+
 if __name__ == "__main__":
     test_topics_include_ai_frontier_and_unknown_falls_back()
     test_score_dimensions_are_current_three_axis()
+    test_score_verdict_labels_and_order_come_from_product_schema()
     print("\n全部通过 ✅")
