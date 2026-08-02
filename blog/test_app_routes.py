@@ -57,7 +57,7 @@ def test_library_page_renders_grid():
         html = resp.get_data(as_text=True)
     assert resp.status_code == 200
     assert 'id="deep-library"' in html
-    assert "暂无内容" in html
+    assert "暂无已完成整理的内容" in html
     assert '<meta name="description" content="降噪每天合并重复 AI 信息' in html
     assert '<meta name="robots" content="index,follow">' in html
     assert '<meta property="og:title" content="降噪｜AI 信息判断">' in html
@@ -110,21 +110,15 @@ def test_archive_loader_omits_malformed_visible_metadata_without_rewriting_file(
             app_module.__file__ = str(root / "blog" / "app.py")
             app_module._archive_cache.update(records=[], expiry=0)
 
-            records = app_module.load_archive_records()
+            with patch.object(app_module.app.logger, "warning") as warning:
+                records = app_module.load_archive_records()
 
-            assert len(records) == 1
-            record = records[0]
-            assert record["id"] == archive_dir.name
-            assert record["title"] == ""
-            assert record["creator"] == ""
-            assert record["pub_date"] == ""
-            assert record["duration"] == 0
-            assert record["guests"] == "真实嘉宾"
-            assert record["summary"] == ""
-            assert record["topic"] == ""
-            assert record["score_total"] is None
-            assert record["scores"] == {}
-            assert record["key_quotes"] == []
+            diagnostics = "\n".join(str(call) for call in warning.call_args_list)
+            assert records == []
+            assert archive_dir.name in diagnostics
+            assert "metadata_invalid_id" in diagnostics
+            assert "伪摘要" not in diagnostics
+            assert "真实嘉宾" not in diagnostics
             assert metadata_path.read_bytes() == before
     finally:
         app_module.__file__ = original_app_file

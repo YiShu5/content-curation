@@ -16,6 +16,7 @@ class Config:
     PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
     DAILY_ISSUES_DIR = os.getenv("DAILY_ISSUES_DIR", str(ROOT / "blog" / "data" / "daily_issues"))
     TOPIC_OVERRIDES_PATH = str(ROOT / "config" / "topic-overrides.json")
+    LIBRARY_SCOPES_PATH = str(ROOT / "config" / "library-scopes.json")
     DAILY_EDITOR_LOG = os.getenv("DAILY_EDITOR_LOG", str(ROOT / "blog" / "data" / "daily_editor_events.jsonl"))
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"

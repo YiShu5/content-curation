@@ -59,6 +59,9 @@
 
 {% if results %}
 {% if answer %}<div class="search-results-label">相关深度精选</div>{% endif %}
+{% if show_ai_rating_disclaimer %}
+<p class="ai-rating-disclaimer">{{ ai_rating_disclaimer }}</p>
+{% endif %}
 <section class="card-grid" id="card-grid" aria-label="相关内容">
     {% for r in results %}{% include "_card.html" %}{% endfor %}
 </section>

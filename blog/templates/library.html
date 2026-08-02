@@ -5,8 +5,6 @@
 {% block hero %}{% endblock %}
 
 {% block content %}
-{% set vcolors = {'必读':'#EF4444','强烈推荐':'#F59E0B','推荐':'#10B981','一般':'#9CA3AF','可跳过':'#CBD5E1'} %}
-
 <div class="home-layout">
     <div class="home-main">
         <section id="deep-library" aria-labelledby="deepLibraryTitle">
@@ -14,6 +12,12 @@
             <p>值得花时间的长内容，AI 深度解读</p>
             <h1 id="deepLibraryTitle">深度内容库</h1>
         </header>
+
+        <nav class="library-scope-tabs" aria-label="内容分区">
+            <a href="{{ url_for('library', scope='ai_core') }}"{% if library_scope == 'ai_core' %} aria-current="page"{% endif %}>AI 主内容 <span>{{ scope_counts.ai_core }}</span></a>
+            <a href="{{ url_for('library', scope='cross_domain') }}"{% if library_scope == 'cross_domain' %} aria-current="page"{% endif %}>跨界深读 <span>{{ scope_counts.cross_domain }}</span></a>
+        </nav>
+        <p class="ai-rating-disclaimer">{{ ai_rating_disclaimer }}</p>
 
         <div class="filter-scrim" id="filterScrim" hidden></div>
         <button class="filter-fab" id="filterFab" type="button" aria-controls="filterShell" aria-expanded="false">筛选</button>
@@ -47,13 +51,13 @@
                 {% endif %}
 
                 {% if verdicts %}
-                <div class="filter-group filter-verdicts" aria-label="质量评级筛选">
-                    <span class="filter-label">质量</span>
+                <div class="filter-group filter-verdicts" aria-label="AI 初评筛选">
+                    <span class="filter-label">AI 初评</span>
                     <div class="filter-chip-row">
                         <button class="filter-chip active" type="button" data-filter-verdict="">全部 <span>{{ records|length }}</span></button>
                         {% for v in verdicts %}
                         <button class="filter-chip filter-chip-verdict" type="button" data-filter-verdict="{{ v.name }}">
-                            <i style="background:{{ vcolors.get(v.name, '#9CA3AF') }}"></i>{{ v.name }} <span>{{ v.count }}</span>
+                            {{ v.name }} <span>{{ v.count }}</span>
                         </button>
                         {% endfor %}
                     </div>
@@ -67,7 +71,7 @@
         <section class="card-grid" id="card-grid">
             {% if not records %}
             <div class="empty-state">
-                <p>暂无内容，请先通过工作流抓取并同步到飞书。</p>
+                <p>暂无已完成整理的内容</p>
             </div>
             {% endif %}
             {% for r in records %}
@@ -107,7 +111,7 @@
 </button>
 
 <script>
-// 联合筛选：话题 AND 质量评级
+// 联合筛选：话题 AND AI 初评
 (function () {
     const topicBtns = document.querySelectorAll('.filter-chip[data-filter-topic]');
     const verdictBtns = document.querySelectorAll('.filter-chip[data-filter-verdict]');
