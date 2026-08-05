@@ -72,6 +72,12 @@ def test_landing_script_defines_header_media_and_reveal_states():
     assert "landing-reveal-target" in source
 
 
+def test_landing_script_throttles_header_sync_on_scroll_with_animation_frame():
+    source = LANDING_JS.read_text(encoding="utf-8")
+    assert "requestAnimationFrame" in source
+    assert "window.addEventListener('scroll', scheduleHeaderSync, { passive: true })" in source
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:

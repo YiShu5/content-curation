@@ -13,13 +13,17 @@
     header.classList.toggle('landing-header-paper', usePaper);
   }
 
-  if (header && hero && 'IntersectionObserver' in window) {
-    const headerObserver = new IntersectionObserver(syncHeader, { threshold: [0, 1] });
-    headerObserver.observe(hero);
-  } else {
-    window.addEventListener('scroll', syncHeader, { passive: true });
+  let headerSyncScheduled = false;
+  function scheduleHeaderSync() {
+    if (headerSyncScheduled) return;
+    headerSyncScheduled = true;
+    window.requestAnimationFrame(function () {
+      headerSyncScheduled = false;
+      syncHeader();
+    });
   }
-  window.addEventListener('resize', syncHeader, { passive: true });
+  window.addEventListener('scroll', scheduleHeaderSync, { passive: true });
+  window.addEventListener('resize', scheduleHeaderSync, { passive: true });
   syncHeader();
 
   if (hero && video) {
