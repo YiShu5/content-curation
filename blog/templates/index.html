@@ -1,9 +1,12 @@
 {% extends "base.html" %}
 
 {% block title %}{% if issue %}降噪｜{{ issue.issue_date }} 值得知道的讨论{% else %}降噪{% endif %}{% endblock %}
-{% block body_class %}daily-page{% endblock %}
+{% block body_class %}daily-page landing-page{% endblock %}
 {% block header_actions %}{% if is_admin %}{% include "_admin_daily_dialog.html" %}{% endif %}{% endblock %}
-{% block extra_styles %}{% if is_admin %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-daily.css') }}">{% endif %}{% endblock %}
+{% block extra_styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/landing.css') }}">
+{% if is_admin %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-daily.css') }}">{% endif %}
+{% endblock %}
 {% block extra_head %}
 {% if issue %}
 <link rel="canonical" href="{{ canonical_url }}">
@@ -15,9 +18,12 @@
 <meta property="og:image" content="{{ og_image_url }}">
 {% endif %}
 {% endblock %}
-{% block scripts %}{% if is_admin %}<script type="module" src="{{ url_for('static', filename='js/admin-daily.mjs') }}"></script>{% endif %}{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/landing.js') }}" defer></script>
+{% if is_admin %}<script type="module" src="{{ url_for('static', filename='js/admin-daily.mjs') }}"></script>{% endif %}
+{% endblock %}
 
-{% block hero %}{% endblock %}
+{% block hero %}{% include "_landing_hero.html" %}{% endblock %}
 
 {% block content %}
 {% set vcolors = {'必读':'#EF4444','强烈推荐':'#F59E0B','推荐':'#10B981','一般':'#9CA3AF','可跳过':'#CBD5E1'} %}

@@ -1,0 +1,53 @@
+"""NoiseFilter Landing homepage contract tests.
+
+Run: blog/.venv/bin/python blog/test_landing_home.py
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from test_daily_routes import issue_client, publish_fixture
+
+
+def render_home(*, published=True):
+    with issue_client() as (client, store, _root):
+        if published:
+            publish_fixture(store, "2026-07-11", "真实简报主题")
+        response = client.get("/")
+        return response, response.get_data(as_text=True)
+
+
+def test_home_renders_landing_hero_and_same_page_brief_anchor():
+    response, html = render_home()
+    assert response.status_code == 200
+    assert 'class="daily-page landing-page"' in html
+    assert 'class="landing-hero"' in html
+    assert "每天 3 分钟，知道 AI 世界发生了什么" in html
+    assert 'href="#daily-brief"' in html
+    assert ">进入 AI 简报<" in html
+    assert '<section id="daily-brief" class="daily-brief"' in html
+
+
+def test_home_keeps_real_brief_and_empty_state_below_hero():
+    _response, published = render_home(published=True)
+    _response, empty = render_home(published=False)
+    assert "真实简报主题" in published
+    assert "还没有发布第一期" in empty
+    assert 'id="deep-library"' in published
+    assert 'id="deep-library"' in empty
+
+
+def test_home_loads_landing_assets_only_through_template_contract():
+    _response, html = render_home()
+    assert 'css/landing.css' in html
+    assert 'js/landing.js' in html
+
+
+if __name__ == "__main__":
+    tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
+    for test in tests:
+        test()
+        print(f"✓ {test.__name__}")
+    print(f"OK: {len(tests)} Landing homepage tests passed")
