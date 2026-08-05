@@ -4,6 +4,7 @@ Run: blog/.venv/bin/python blog/test_landing_home.py
 """
 
 import sys
+import re
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -88,6 +89,54 @@ def test_landing_reduced_motion_avoids_forced_smooth_back_to_top():
     _response, html = render_home()
     assert "window.matchMedia('(prefers-reduced-motion: reduce)').matches" in html
     assert "behavior: reducedMotion ? 'auto' : 'smooth'" in html
+
+
+def test_landing_video_exposes_keyboard_toggle_and_source_error_hook():
+    _response, html = render_home()
+    assert 'data-landing-video-source' in html
+    assert 'data-landing-video-toggle' in html
+    assert 'type="button"' in html
+    assert 'aria-pressed="true"' in html
+    assert 'data-landing-video-label' in html
+
+
+def test_landing_video_script_handles_reduced_motion_and_both_error_targets():
+    source = LANDING_JS.read_text(encoding="utf-8")
+    assert "video.pause()" in source
+    assert "media-user-enabled" in source
+    assert "source.addEventListener('error', markFailed" in source
+    assert "video.addEventListener('error', markFailed" in source
+    assert "toggle.addEventListener('click'" in source
+    assert "aria-pressed" in source
+
+
+def test_landing_search_pocket_restore_covers_600px_and_720px_boundary():
+    source = LANDING_CSS.read_text(encoding="utf-8")
+    match = re.search(
+        r"@media \(max-width: (\d+)px\) \{\s*"
+        r"body\.landing-page \.pocket-search \{ display: flex; \}",
+        source,
+    )
+    assert match, "Landing needs a scoped pocket-search restore media query"
+    restore_limit = int(match.group(1))
+    for width in (600, 720):
+        assert width <= restore_limit
+
+
+def test_landing_enables_page_scoped_smooth_scroll_with_reduced_motion_override():
+    source = LANDING_CSS.read_text(encoding="utf-8")
+    assert "html:has(body.landing-page) { scroll-behavior: smooth; }" in source
+    reduced = source[source.index("@media (prefers-reduced-motion: reduce)") :]
+    assert "html:has(body.landing-page) { scroll-behavior: auto; }" in reduced
+
+
+def test_landing_admin_unavailable_message_contrasts_in_both_header_states():
+    source = LANDING_CSS.read_text(encoding="utf-8")
+    assert "body.landing-page .daily-admin-unavailable { color: #fff0eb; }" in source
+    assert (
+        "body.landing-page .site-header.landing-header-paper .daily-admin-unavailable "
+        "{ color: #8a332e; }"
+    ) in source
 
 
 if __name__ == "__main__":

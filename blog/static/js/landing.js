@@ -5,6 +5,10 @@
   const header = document.querySelector('.site-header');
   const hero = document.querySelector('[data-landing-hero]');
   const video = document.querySelector('[data-landing-video]');
+  const source = document.querySelector('[data-landing-video-source]');
+  const toggle = document.querySelector('[data-landing-video-toggle]');
+  const toggleLabel = document.querySelector('[data-landing-video-label]');
+  const toggleIcon = document.querySelector('[data-landing-video-icon]');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   function syncHeader() {
@@ -27,17 +31,61 @@
   syncHeader();
 
   if (hero && video) {
+    let mediaFailed = false;
+    const syncVideoControl = function () {
+      if (!toggle) return;
+      if (mediaFailed) {
+        toggle.disabled = true;
+        toggle.setAttribute('aria-pressed', 'false');
+        toggle.setAttribute('aria-label', '背景视频不可用');
+        if (toggleLabel) toggleLabel.textContent = '背景视频不可用';
+        if (toggleIcon) toggleIcon.textContent = '×';
+        return;
+      }
+      const playing = !video.paused && !video.ended;
+      const label = playing ? '暂停背景视频' : '播放背景视频';
+      toggle.disabled = false;
+      toggle.setAttribute('aria-pressed', playing ? 'true' : 'false');
+      toggle.setAttribute('aria-label', label);
+      if (toggleLabel) toggleLabel.textContent = label;
+      if (toggleIcon) toggleIcon.textContent = playing ? 'Ⅱ' : '▶';
+    };
     const markReady = function () {
+      if (mediaFailed) return;
       hero.classList.add('media-ready');
-      hero.classList.remove('media-failed');
+      syncVideoControl();
     };
     const markFailed = function () {
+      mediaFailed = true;
+      video.pause();
       hero.classList.add('media-failed');
       hero.classList.remove('media-ready');
+      hero.classList.remove('media-user-enabled');
+      syncVideoControl();
     };
     video.addEventListener('loadeddata', markReady, { once: true });
     video.addEventListener('error', markFailed, { once: true });
+    if (source) source.addEventListener('error', markFailed, { once: true });
+    video.addEventListener('play', syncVideoControl);
+    video.addEventListener('pause', syncVideoControl);
+    if (reducedMotion) video.pause();
     if (video.readyState >= 2) markReady();
+    syncVideoControl();
+
+    if (toggle) {
+      toggle.addEventListener('click', function () {
+        if (mediaFailed) return;
+        if (!video.paused) {
+          video.pause();
+          return;
+        }
+        if (reducedMotion) hero.classList.add('media-user-enabled');
+        const playRequest = video.play();
+        if (playRequest && typeof playRequest.catch === 'function') {
+          playRequest.catch(markFailed);
+        }
+      });
+    }
   }
 
   const revealSelectors = [
