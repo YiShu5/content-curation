@@ -186,6 +186,17 @@ body.landing-page .site-footer { margin-top: 0; color: #9fb5ba; background: #031
   .landing-final-actions > div { align-items: flex-start; flex-direction: column; }
 }
 
+.js body.landing-page .landing-reveal-target {
+  opacity: 0;
+  transform: translateY(24px);
+  transition: opacity .65s cubic-bezier(.22,1,.36,1), transform .65s cubic-bezier(.22,1,.36,1);
+}
+
+.js body.landing-page .landing-reveal-target.is-visible {
+  opacity: 1;
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   body.landing-page *, body.landing-page *::before, body.landing-page *::after {
@@ -193,4 +204,5 @@ body.landing-page .site-footer { margin-top: 0; color: #9fb5ba; background: #031
     animation-duration: .01ms !important;
     transition-duration: .01ms !important;
   }
+  .js body.landing-page .landing-reveal-target { opacity: 1; transform: none; }
 }

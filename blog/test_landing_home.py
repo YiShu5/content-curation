@@ -11,6 +11,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_daily_routes import issue_client, publish_fixture
 
 
+LANDING_JS = Path(__file__).parent / "static" / "js" / "landing.js"
+
+
 def render_home(*, published=True):
     with issue_client() as (client, store, _root):
         if published:
@@ -57,6 +60,16 @@ def test_home_places_brand_story_after_real_product_content():
     assert 'href="/daily"' in html
     assert 'href="/search"' in html
     assert html.index('id="deep-library"') < html.index('id="why-noisefilter"')
+
+
+def test_landing_script_defines_header_media_and_reveal_states():
+    source = LANDING_JS.read_text(encoding="utf-8")
+    assert "IntersectionObserver" in source
+    assert "landing-header-paper" in source
+    assert "media-ready" in source
+    assert "media-failed" in source
+    assert "prefers-reduced-motion" in source
+    assert "landing-reveal-target" in source
 
 
 if __name__ == "__main__":
