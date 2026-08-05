@@ -1,9 +1,12 @@
 {% extends "base.html" %}
 
 {% block title %}{% if issue %}降噪｜{{ issue.issue_date }} 值得知道的讨论{% else %}降噪{% endif %}{% endblock %}
-{% block body_class %}daily-page{% endblock %}
+{% block body_class %}daily-page landing-page{% endblock %}
 {% block header_actions %}{% if is_admin %}{% include "_admin_daily_dialog.html" %}{% endif %}{% endblock %}
-{% block extra_styles %}{% if is_admin %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-daily.css') }}">{% endif %}{% endblock %}
+{% block extra_styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/landing.css') }}">
+{% if is_admin %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-daily.css') }}">{% endif %}
+{% endblock %}
 {% block extra_head %}
 {% if issue %}
 <link rel="canonical" href="{{ canonical_url }}">
@@ -15,9 +18,12 @@
 <meta property="og:image" content="{{ og_image_url }}">
 {% endif %}
 {% endblock %}
-{% block scripts %}{% if is_admin %}<script type="module" src="{{ url_for('static', filename='js/admin-daily.mjs') }}"></script>{% endif %}{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/landing.js') }}" defer></script>
+{% if is_admin %}<script type="module" src="{{ url_for('static', filename='js/admin-daily.mjs') }}"></script>{% endif %}
+{% endblock %}
 
-{% block hero %}{% endblock %}
+{% block hero %}{% include "_landing_hero.html" %}{% endblock %}
 
 {% block content %}
 {% include "_daily_brief.html" %}
@@ -34,6 +40,8 @@
 <div class="library-entry">
     <a href="{{ url_for('library') }}">深度内容库 · {{ library_count }} 条 AI 深度解读 →</a>
 </div>
+
+{% include "_brand_story.html" %}
 
 <!-- 悬浮搜索（哆啦A梦四维口袋） -->
 <div class="pocket-search" id="pocket">
@@ -54,6 +62,11 @@
     </form>
 </div>
 
+<button class="back-top" id="backTop" type="button" aria-label="返回顶部">
+    <span>↑</span>
+    返回顶部
+</button>
+
 <script>
 // 四维口袋搜索：点击展开 / ⌘K 唤起 / Esc 收起
 (function () {
@@ -67,6 +80,19 @@
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); open(); }
         else if (e.key === 'Escape' && pocket.classList.contains('open')) close();
     });
+})();
+
+// 移动端返回顶部
+(function () {
+    const btn = document.getElementById('backTop');
+    if (!btn) return;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function toggle() {
+        btn.classList.toggle('show', window.scrollY > 520);
+    }
+    btn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' }));
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
 })();
 </script>
 {% endblock %}
