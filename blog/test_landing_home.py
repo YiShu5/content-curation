@@ -12,6 +12,7 @@ from test_daily_routes import issue_client, publish_fixture
 
 
 LANDING_JS = Path(__file__).parent / "static" / "js" / "landing.js"
+LANDING_CSS = Path(__file__).parent / "static" / "css" / "landing.css"
 
 
 def render_home(*, published=True):
@@ -76,6 +77,17 @@ def test_landing_script_throttles_header_sync_on_scroll_with_animation_frame():
     source = LANDING_JS.read_text(encoding="utf-8")
     assert "requestAnimationFrame" in source
     assert "window.addEventListener('scroll', scheduleHeaderSync, { passive: true })" in source
+
+
+def test_landing_mobile_keeps_semantic_search_pocket_available():
+    source = LANDING_CSS.read_text(encoding="utf-8")
+    assert "body.landing-page .pocket-search { display: flex; }" in source
+
+
+def test_landing_reduced_motion_avoids_forced_smooth_back_to_top():
+    _response, html = render_home()
+    assert "window.matchMedia('(prefers-reduced-motion: reduce)').matches" in html
+    assert "behavior: reducedMotion ? 'auto' : 'smooth'" in html
 
 
 if __name__ == "__main__":

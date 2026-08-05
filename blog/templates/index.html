@@ -254,10 +254,11 @@
 (function () {
     const btn = document.getElementById('backTop');
     if (!btn) return;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     function toggle() {
         btn.classList.toggle('show', window.scrollY > 520);
     }
-    btn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    btn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' }));
     window.addEventListener('scroll', toggle, { passive: true });
     toggle();
 })();

@@ -172,6 +172,7 @@ body.landing-page .site-footer { margin-top: 0; color: #9fb5ba; background: #031
 
 @media (max-width: 560px) {
   body.landing-page .header-inner { padding-inline: 16px; }
+  body.landing-page .pocket-search { display: flex; }
   .landing-hero-content { width: calc(100% - 32px); padding-bottom: 100px; }
   .landing-hero h1 { font-size: clamp(44px, 14vw, 62px); }
   .landing-hero-copy { font-size: 15px; }
