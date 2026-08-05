@@ -45,6 +45,20 @@ def test_home_loads_landing_assets_only_through_template_contract():
     assert 'js/landing.js' in html
 
 
+def test_home_places_brand_story_after_real_product_content():
+    _response, html = render_home()
+    assert 'id="why-noisefilter"' in html
+    assert "信息越来越多，认知却没有同步增长" in html
+    assert "让有限的注意力" in html
+    assert "发现与筛选" in html
+    assert "今日简报" in html
+    assert "深度内容库" in html
+    assert "飞书运营与反馈" in html
+    assert 'href="/daily"' in html
+    assert 'href="/search"' in html
+    assert html.index('id="deep-library"') < html.index('id="why-noisefilter"')
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:
