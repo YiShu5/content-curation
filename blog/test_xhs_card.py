@@ -190,6 +190,13 @@ def test_cognition_card_escapes_fields_and_uses_safe_fallbacks():
     assert 'src="file:///safe/illustration.png"' in html
     assert f"width:{xhs_card.XHS_W}px" in html
     assert f"height:{xhs_card.XHS_H}px" in html
+    assert 'class="crop' not in html
+    assert ".archive{margin-top:auto" in html
+    assert "min-height:610px" in html
+    assert "height:500px" in html
+    assert ".judgment{font-size:92px" in html
+    assert ".step h2{margin:0 0 10px;font-size:30px" in html
+    assert ".step p{margin:0;font-size:27px" in html
 
 
 def test_cognition_labels_are_deterministic_and_never_padded():
@@ -209,6 +216,17 @@ def test_cognition_digest_changes_with_published_content():
     after = issue_fixture()
     after["topics"][0]["why_ranked"] = "修订后的判断。"
     assert xhs_card.cognition_card_digest(before) != xhs_card.cognition_card_digest(after)
+
+
+def test_cognition_digest_changes_when_renderer_version_changes():
+    original = xhs_card.COGNITION_CARD_VERSION
+    before = xhs_card.cognition_card_digest(issue_fixture())
+    try:
+        xhs_card.COGNITION_CARD_VERSION = original + 1
+        after = xhs_card.cognition_card_digest(issue_fixture())
+    finally:
+        xhs_card.COGNITION_CARD_VERSION = original
+    assert before != after
 
 
 def test_render_cognition_card_uses_existing_png_pipeline():

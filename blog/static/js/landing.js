@@ -82,7 +82,7 @@
       })
       .catch(function () {
         shareFile = null;
-        showImageError();
+        if (nativeShareButton) nativeShareButton.hidden = true;
         return null;
       });
     return sharePreparation;

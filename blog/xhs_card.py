@@ -14,6 +14,7 @@ import text_card
 import today_signal
 
 XHS_W, XHS_H = 1242, 1656   # 小红书标准 3:4 竖版
+COGNITION_CARD_VERSION = 4
 
 COGNITION_LABEL_RULES = (
     ("AI 安全治理", ("安全", "风险", "治理", "攻击", "评估")),
@@ -310,7 +311,10 @@ def _cognition_payload(issue):
 def cognition_card_digest(issue):
     """内容修订即换缓存键；只由剪报可见字段决定。"""
     raw = json.dumps(
-        _cognition_payload(issue),
+        {
+            "renderer_version": COGNITION_CARD_VERSION,
+            "payload": _cognition_payload(issue),
+        },
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -336,38 +340,35 @@ def _cognition_html(issue, illustration_url):
         if labels else ""
     )
     length = len(payload["judgment"])
-    judgment_size = 78 if length <= 24 else (68 if length <= 36 else 58)
+    judgment_size = 92 if length <= 24 else (82 if length <= 36 else 70)
     return f"""<!doctype html><meta charset=utf-8><style>
 html,body{{margin:0;background:#f7f3ed}}
 .stage{{width:{XHS_W}px;height:{XHS_H}px;box-sizing:border-box;overflow:hidden;position:relative;
-  padding:82px 92px 72px;background:#f7f3ed;color:#181a1d;
+  padding:82px 92px 72px;display:flex;flex-direction:column;background:#f7f3ed;color:#181a1d;
   font-family:"Noto Serif SC","Songti SC","PingFang SC",serif}}
-.crop{{position:absolute;width:28px;height:28px;border-color:#b6afa5;opacity:.7}}
-.crop.tl{{left:52px;top:52px;border-left:1px solid;border-top:1px solid}}
-.crop.tr{{right:52px;top:52px;border-right:1px solid;border-top:1px solid}}
-.crop.bl{{left:52px;bottom:52px;border-left:1px solid;border-bottom:1px solid}}
-.crop.br{{right:52px;bottom:52px;border-right:1px solid;border-bottom:1px solid}}
 .mast{{display:flex;align-items:baseline;padding-bottom:24px;border-bottom:1px solid #8e887f}}
 .brand{{font-size:38px;font-weight:900;letter-spacing:.02em}}
 .brand small{{font-size:25px;font-weight:600;color:#55534f;margin-left:16px;letter-spacing:.08em}}
 .date{{margin-left:auto;font:600 25px "PingFang SC",sans-serif;color:#377fac;letter-spacing:.08em}}
+main{{display:flex;flex:1;min-height:0;flex-direction:column}}
 .lead{{margin-top:72px}}
 .eyebrow{{font-size:34px;font-weight:700;letter-spacing:.02em;margin-bottom:26px}}
 .judgment{{font-size:{judgment_size}px;font-weight:900;line-height:1.32;letter-spacing:-.04em;
   max-width:1010px;text-wrap:balance}}
 .accent-mark{{color:#b85f42}}
 .source{{margin-top:26px;font:600 24px/1.5 "PingFang SC",sans-serif;color:#587692}}
-.body{{display:grid;grid-template-columns:1.04fr .96fr;gap:44px;margin-top:64px;align-items:center}}
+.body{{display:grid;grid-template-columns:1.04fr .96fr;gap:44px;min-height:610px;
+  margin-top:64px;align-items:center}}
 .reasoning{{position:relative;padding-left:78px}}
 .reasoning::before{{content:"";position:absolute;left:25px;top:25px;bottom:34px;width:1px;background:#377fac}}
 .step{{position:relative;margin-bottom:34px;min-height:92px}}
 .step:last-child{{margin-bottom:0}}
 .num{{position:absolute;left:-78px;top:0;width:50px;height:50px;border-radius:50%;display:grid;
   place-items:center;background:#23699a;color:#fff;font:700 24px "PingFang SC",sans-serif}}
-.step h2{{margin:0 0 10px;font-size:27px;line-height:1.4;color:#23699a}}
-.step p{{margin:0;font-size:25px;line-height:1.65;color:#373632}}
-.art{{width:100%;height:430px;object-fit:contain;mix-blend-mode:multiply}}
-.archive{{margin-top:56px;padding:26px 0;border-top:1px dashed #c9c0b5;border-bottom:1px solid #8e887f;
+.step h2{{margin:0 0 10px;font-size:30px;line-height:1.4;color:#23699a}}
+.step p{{margin:0;font-size:27px;line-height:1.65;color:#373632}}
+.art{{width:100%;height:500px;object-fit:contain;mix-blend-mode:multiply}}
+.archive{{margin-top:auto;padding:26px 0;border-top:1px dashed #c9c0b5;border-bottom:1px solid #8e887f;
   display:flex;align-items:center;gap:28px}}
 .archive b{{flex:none;color:#b85f42;font-size:27px}}
 .archive>div{{display:flex;flex-wrap:wrap;gap:10px 24px}}
@@ -377,7 +378,6 @@ html,body{{margin:0;background:#f7f3ed}}
 .foot span:last-child{{max-width:430px;text-align:right;color:#353431}}
 </style>
 <div class="stage">
-  <i class="crop tl"></i><i class="crop tr"></i><i class="crop bl"></i><i class="crop br"></i>
   <header class="mast"><div class="brand">降噪<small>· 今日认知剪报</small></div><div class="date">{date}</div></header>
   <main>
     <section class="lead"><div class="eyebrow">我今天带走的判断是：</div>

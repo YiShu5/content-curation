@@ -116,6 +116,16 @@ def test_landing_script_supports_dialog_download_copy_share_and_fallbacks():
         assert token in source_text
 
 
+def test_native_share_preparation_failure_keeps_valid_preview_visible():
+    source_text = LANDING_JS.read_text(encoding="utf-8")
+    expected_catch = """.catch(function () {
+        shareFile = null;
+        if (nativeShareButton) nativeShareButton.hidden = true;
+        return null;
+      });"""
+    assert expected_catch in source_text
+
+
 def test_home_has_one_cognition_share_dialog_with_complete_actions():
     _response, html = render_home()
     assert html.count('id="cognitionShareDialog"') == 1
