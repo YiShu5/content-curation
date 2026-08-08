@@ -360,7 +360,25 @@ def _editor_request(issue_date, action):
             return {"status": "not_found"}, 404
         if draft is None:
             return {"status": "unavailable"}, 409
+        if action == "publish" and draft.get("priority_omissions"):
+            try:
+                daily_editor.validate_first_publish_priority(draft, [])
+            except ValueError as exc:
+                return {
+                    "status": "unavailable",
+                    "code": "priority_gate",
+                    "message": str(exc),
+                }, 409
         selected = daily_editor.apply_selection(draft, body.get("topics"))
+        if action == "publish":
+            try:
+                daily_editor.validate_first_publish_priority(draft, selected)
+            except ValueError as exc:
+                return {
+                    "status": "unavailable",
+                    "code": "priority_gate",
+                    "message": str(exc),
+                }, 409
         attention = _selected_attention(draft, selected)
 
         # 期刊级字段：请求缺键=继承（已发布沿用现值；首发主线取草稿、手记为空），

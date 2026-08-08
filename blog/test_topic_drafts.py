@@ -3,9 +3,12 @@
 Run: blog/.venv/bin/python blog/test_topic_drafts.py
 """
 
+import json
+
 from topic_drafts import (
     build_clusters,
     build_daily_draft,
+    canonicalize_url,
     dedupe_input_items_by_canonical_url,
     dedupe_source_items,
     normalize_source_item,
@@ -54,6 +57,47 @@ def test_tracking_variants_are_globally_deduped_before_clustering():
         item("B", "https://example.com/b", "Example", score=70),
     ])
     assert [row["title"] for row in rows] == ["A better", "B"]
+
+
+def test_hostname_root_and_unicode_dot_variants_share_one_identity():
+    variants = (
+        "https://openai.com/release",
+        "https://openai.com./release",
+        "https://openai。com/release",
+        "https://openai．com/release",
+        "https://openai｡com/release",
+    )
+    canonical = {canonicalize_url(value) for value in variants}
+    assert canonical == {"https://openai.com/release"}, canonical
+
+    publisher_keys = {
+        normalize_source_item(item("Release", value, "OpenAI"))["publisher_key"]
+        for value in variants
+    }
+    assert publisher_keys == {"openai.com"}, publisher_keys
+
+
+def test_malformed_authority_is_skipped_instead_of_aborting_daily_input():
+    malformed = ("http://[::1", "http://exa／mple.com/x", "https://host.test:bad/x")
+    for value in malformed:
+        assert canonicalize_url(value) == "", value
+    rows = dedupe_input_items_by_canonical_url([
+        item("Bad", malformed[0], "Bad"),
+        item("Good", "https://example.com/good", "Good"),
+    ])
+    assert [row["title"] for row in rows] == ["Good"]
+
+
+def test_dot_segments_cannot_spoof_a_shared_platform_account():
+    assert canonicalize_url(
+        "https://x.com/openai/../evil/status/1"
+    ) == "https://x.com/evil/status/1"
+    assert canonicalize_url(
+        "https://x.com/openai/%2e%2e/evil/status/1"
+    ) == "https://x.com/evil/status/1"
+    assert canonicalize_url(
+        "https://x.com/openai/%2f..%2fevil/status/1"
+    ) == ""
 
 
 def test_same_publisher_representative_is_stable_when_input_reverses():
@@ -147,6 +191,105 @@ def test_duplicate_model_cluster_selection_is_ignored_and_reranked():
     )
     assert [topic["title"] for topic in draft["topics"]] == ["One", "Two"]
     assert [topic["rank"] for topic in draft["topics"]] == [1, 2]
+
+
+def test_required_topics_are_normalized_then_ordered_and_bool_index_is_rejected():
+    rows = [
+        item("First", "https://first.test/release", "First"),
+        item("Required B", "https://required-b.test/release", "Required B"),
+        item("Required A", "https://required-a.test/release", "Required A"),
+    ]
+    clusters = build_clusters(rows, [
+        {"member_indices": [1]}, {"member_indices": [2]}, {"member_indices": [3]},
+    ])
+    payload = {"topics": [
+        editor_topic(1, "Editor first"),
+        {**editor_topic(True, "Boolean is not cluster one")},
+        editor_topic(3, "Required A"),
+        editor_topic(2, "Required B"),
+        editor_topic(3, "Duplicate required A"),
+        {"cluster_index": 99},
+        {},
+    ]}
+    draft = build_daily_draft(
+        clusters, payload, draft_date="2026-08-08",
+        generated_at="2026-08-08 08:35", window_hours=48,
+        required_cluster_indices=[2, 3],
+    )
+    assert [topic["title"] for topic in draft["topics"]] == [
+        "Required B", "Required A", "Editor first",
+    ]
+    assert draft["required_priority_topic_ids"] == [
+        clusters[1]["topic_id"], clusters[2]["topic_id"],
+    ]
+    assert "priority_omissions" not in draft
+
+
+def test_required_omissions_are_computed_from_normalized_final_topics():
+    rows = [
+        item("Required", "https://required.test/release", "Required"),
+        item("Other", "https://other.test/release", "Other"),
+    ]
+    clusters = build_clusters(rows, [
+        {"member_indices": [1]}, {"member_indices": [2]},
+    ])
+    malformed = {"topics": [
+        {**editor_topic(True, "Boolean")},
+        editor_topic(2, "Other"),
+        editor_topic(2, "Duplicate"),
+        {},
+    ]}
+    draft = build_daily_draft(
+        clusters, malformed, draft_date="2026-08-08",
+        generated_at="2026-08-08 08:35", window_hours=48,
+        required_cluster_indices=[1],
+    )
+    assert [topic["topic_id"] for topic in draft["topics"]] == [clusters[1]["topic_id"]]
+    assert draft["priority_omissions"] == [clusters[0]["topic_id"]]
+
+    empty = build_daily_draft(
+        clusters, {"topics": []}, draft_date="2026-08-08",
+        generated_at="2026-08-08 08:35", window_hours=48,
+        max_topics=0, required_cluster_indices=[1],
+    )
+    assert empty["topics"] == []
+    assert empty["priority_omissions"] == [clusters[0]["topic_id"]]
+
+
+def test_editor_cluster_index_requires_a_real_json_integer():
+    clusters = build_clusters(
+        [item("Only", "https://only.test/release", "Only")],
+        [{"member_indices": [1]}],
+    )
+    for invalid in (True, 1.5, float("nan"), {"index": 1}, "1", None):
+        draft = build_daily_draft(
+            clusters,
+            {"topics": [{**editor_topic(1, "Only"), "cluster_index": invalid}]},
+            draft_date="2026-08-08", generated_at="2026-08-08 08:35",
+            window_hours=48, required_cluster_indices=[1],
+        )
+        assert draft["topics"] == [], invalid
+        assert draft["priority_omissions"] == [clusters[0]["topic_id"]]
+
+
+def test_required_topic_in_fourth_valid_editor_row_is_still_selected_first():
+    rows = [
+        item(f"Topic {index}", f"https://topic{index}.test/release", f"Topic {index}")
+        for index in range(1, 5)
+    ]
+    clusters = build_clusters(rows, [
+        {"member_indices": [index]} for index in range(1, 5)
+    ])
+    draft = build_daily_draft(
+        clusters,
+        {"topics": [editor_topic(index, f"Topic {index}") for index in range(1, 5)]},
+        draft_date="2026-08-08", generated_at="2026-08-08 08:35",
+        window_hours=48, required_cluster_indices=[4],
+    )
+    assert [topic["title"] for topic in draft["topics"]] == [
+        "Topic 4", "Topic 1", "Topic 2",
+    ]
+    assert "priority_omissions" not in draft
 
 
 def test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster():
@@ -351,18 +494,45 @@ def test_explicit_zero_limits_select_nothing():
     assert [topic["title"] for topic in remaining] == ["Only"]
 
 
+def test_private_source_item_map_does_not_leak_into_daily_draft():
+    rows = [
+        item(
+            "Seedance 2.5 API 正式上线", "https://official.test/seedance", "Official",
+            summary="Seedance 2.5 视频生成模型 API 正式开放。",
+            private_reader_note="must remain private",
+        ),
+    ]
+    cluster = build_clusters(rows, [{"member_indices": [1]}])[0]
+    assert cluster["_source_items"]
+    draft = build_daily_draft(
+        [cluster], {"topics": [editor_topic(1, "Seedance 发布")]},
+        draft_date="2026-08-08", generated_at="2026-08-08 08:35", window_hours=48,
+    )
+    serialized = json.dumps(draft, ensure_ascii=False)
+    assert "_source_items" not in serialized
+    assert "must remain private" not in serialized
+
+
 if __name__ == "__main__":
     test_same_publisher_does_not_inflate_source_count()
     test_tracking_variants_are_globally_deduped_before_clustering()
+    test_hostname_root_and_unicode_dot_variants_share_one_identity()
+    test_malformed_authority_is_skipped_instead_of_aborting_daily_input()
+    test_dot_segments_cannot_spoof_a_shared_platform_account()
     test_same_publisher_representative_is_stable_when_input_reverses()
     test_cluster_indices_are_validated_and_omitted_items_survive()
     test_llm_source_count_is_ignored_and_rank_is_contiguous()
     test_topic_id_is_stable_when_cluster_input_order_changes()
     test_duplicate_model_cluster_selection_is_ignored_and_reranked()
+    test_required_topics_are_normalized_then_ordered_and_bool_index_is_rejected()
+    test_required_omissions_are_computed_from_normalized_final_topics()
+    test_editor_cluster_index_requires_a_real_json_integer()
+    test_required_topic_in_fourth_valid_editor_row_is_still_selected_first()
     test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster()
     test_attention_split_is_disjoint_and_uses_supported_statuses()
     test_main_line_is_cleaned_truncated_and_defaults_empty()
     test_model_title_is_truncated_before_it_reaches_the_publish_gate()
     test_source_title_is_truncated_before_attention_reaches_publish_gate()
     test_explicit_zero_limits_select_nothing()
+    test_private_source_item_map_does_not_leak_into_daily_draft()
     print("\n全部通过 ✅")

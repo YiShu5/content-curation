@@ -274,6 +274,50 @@ def test_missing_cache_blocks_first_publish_but_not_stored_revision():
                 json={"expected_revision": 1, "topics": [{"topic_id": "topic-a"}]}).status_code == 200
 
 
+def test_first_publish_blocks_priority_omissions_but_preview_and_revision_remain_available():
+    with TemporaryDirectory() as tmp:
+        client = admin_client(tmp); headers = {"X-CSRF-Token": "known-token"}
+        now = datetime.fromisoformat("2026-07-11T09:30:00-07:00")
+        blocked = cache()
+        blocked["daily_draft"]["required_priority_topic_ids"] = ["topic-b"]
+        blocked["daily_draft"]["priority_omissions"] = ["topic-b"]
+        with patch("app._local_now", return_value=now), patch("today_signal.read_signal_cache", return_value=blocked):
+            preview = client.post("/admin/daily/2026-07-11/preview", headers=headers,
+                json={"preview_surface": "home", "topics": [{"topic_id": "topic-a"}]})
+            assert preview.status_code == 200
+            response = client.post("/admin/daily/2026-07-11/publish", headers=headers,
+                json={"topics": [{"topic_id": "topic-a"}]})
+            assert response.status_code == 409
+            assert response.get_json()["code"] == "priority_gate"
+            assert not (Path(tmp) / "issues" / "2026-07-11.json").exists()
+
+        # Establish a historical issue from a clean draft, then prove that a
+        # newly blocked current draft cannot prevent revision of stored data.
+        earlier = datetime.fromisoformat("2026-07-10T09:30:00-07:00")
+        with patch("app._local_now", return_value=earlier), patch("today_signal.read_signal_cache", return_value=cache("2026-07-10")):
+            assert client.post("/admin/daily/2026-07-10/publish", headers=headers,
+                json={"topics": [{"topic_id": "topic-a"}]}).status_code == 201
+        with patch("app._local_now", return_value=now), patch("today_signal.read_signal_cache", return_value=blocked):
+            revised = client.post("/admin/daily/2026-07-10/revise", headers=headers,
+                json={"expected_revision": 1, "topics": [{"topic_id": "topic-a", "title": "R2"}]})
+            assert revised.status_code == 200
+
+
+def test_first_publish_rechecks_manual_selection_against_required_ids():
+    with TemporaryDirectory() as tmp:
+        client = admin_client(tmp); headers = {"X-CSRF-Token": "known-token"}
+        now = datetime.fromisoformat("2026-07-11T09:30:00-07:00")
+        guarded = cache()
+        guarded["daily_draft"]["required_priority_topic_ids"] = ["topic-b"]
+        with patch("app._local_now", return_value=now), patch("today_signal.read_signal_cache", return_value=guarded):
+            response = client.post("/admin/daily/2026-07-11/publish", headers=headers,
+                json={"topics": [{"topic_id": "topic-a"}]})
+            assert response.status_code == 409
+            assert response.get_json()["code"] == "priority_gate"
+            assert "topic-b" in response.get_json()["message"]
+            assert not (Path(tmp) / "issues" / "2026-07-11.json").exists()
+
+
 def test_historical_revision_ignores_unrelated_today_cache():
     with TemporaryDirectory() as tmp:
         client = admin_client(tmp); headers = {"X-CSRF-Token": "known-token"}
@@ -329,6 +373,8 @@ if __name__ == "__main__":
     test_publish_validation_and_revision_conflict()
     test_editor_rejects_non_object_json_and_reports_audit_failure_after_commit()
     test_missing_cache_blocks_first_publish_but_not_stored_revision()
+    test_first_publish_blocks_priority_omissions_but_preview_and_revision_remain_available()
+    test_first_publish_rechecks_manual_selection_against_required_ids()
     test_historical_revision_ignores_unrelated_today_cache()
     test_corrupt_current_with_public_fallback_disables_admin_writes()
     print("全部通过 ✅")
