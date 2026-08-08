@@ -1,15 +1,16 @@
-"""NoiseFilter Landing homepage contract tests.
+"""NoiseFilter quiet cognition homepage contract tests.
 
 Run: blog/.venv/bin/python blog/test_landing_home.py
 """
 
 import sys
 import re
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from test_daily_routes import issue_client, publish_fixture
+from test_daily_routes import issue_client, publish_fixture, source, topic
 
 
 LANDING_JS = Path(__file__).parent / "static" / "js" / "landing.js"
@@ -24,24 +25,79 @@ def render_home(*, published=True):
         return response, response.get_data(as_text=True)
 
 
-def test_home_renders_landing_hero_and_same_page_brief_anchor():
+def render_three_topic_home():
+    with issue_client() as (client, store, _root):
+        topics = [
+            topic("今日必读", topic_id="topic-1", rank=1),
+            topic("继续看二", topic_id="topic-2", rank=2),
+            topic("继续看三", topic_id="topic-3", rank=3),
+        ]
+        topics[0]["missing_angle"] = "接下来要观察的风险边界。"
+        store.publish(
+            "2026-07-11",
+            topics,
+            [],
+            now=datetime.fromisoformat("2026-07-11T09:00:00-07:00"),
+        )
+        response = client.get("/")
+        return response, response.get_data(as_text=True)
+
+
+def test_home_renders_one_quiet_cognition_target_and_clipping_action():
     response, html = render_home()
+    text = re.sub(r"<[^>]+>", "", html)
     assert response.status_code == 200
     assert 'class="daily-page landing-page"' in html
-    assert 'class="landing-hero"' in html
-    assert "每天 3 分钟，知道 AI 世界发生了什么" in html
-    assert 'href="#daily-brief"' in html
-    assert ">进入 AI 简报<" in html
-    assert '<section id="daily-brief" class="daily-brief"' in html
+    assert "降噪，不是让你看得更少" in text
+    assert "而是让重要的信息，留下来" in text
+    assert "每天只留下一个值得长期记住的判断" in text
+    assert "今日认知" in text
+    assert "今天带走这一句" in text
+    assert 'id="cognitionClippingButton"' in html
+    assert ">生成我的认知剪报<" in html
+    assert "保存到相册，再发给需要的人" in text
+    assert html.count('id="cognitionClippingButton"') == 1
 
 
-def test_home_keeps_real_brief_and_empty_state_below_hero():
+def test_home_uses_top_topic_judgment_as_takeaway_and_observation():
+    _response, html = render_three_topic_home()
+    assert "今日必读可能影响下一步判断。" in html
+    assert "接下来要观察的风险边界。" in html
+    assert 'id="cognitionSharePayload"' in html
+    assert "今天带走这一句" in html
+    assert "接下来继续观察" in html
+
+
+def test_home_keeps_secondary_topics_compact_and_after_primary_judgment():
+    _response, html = render_three_topic_home()
+    assert "如果你还想继续看" in html
+    assert "继续看二" in html
+    assert "继续看三" in html
+    assert html.index("今天带走这一句") < html.index("如果你还想继续看")
+    assert 'class="landing-secondary-row"' in html
+
+
+def test_home_keeps_empty_state_and_library_entry_available():
     _response, published = render_home(published=True)
     _response, empty = render_home(published=False)
     assert "真实简报主题" in published
-    assert "还没有发布第一期" in empty
+    assert "今天的判断还在编辑中" in empty
+    assert 'id="cognitionClippingButton"' not in empty
+    assert 'id="cognitionShareDialog"' not in empty
     assert 'href="/library"' in published
     assert 'href="/library"' in empty
+
+
+def test_home_closes_with_less_but_reusable_value_and_quiet_loop():
+    _response, html = render_home()
+    text = re.sub(r"<[^>]+>", "", html)
+    assert "少即是多，但更重要的是" in text
+    assert "让少数真正重要的内容" in text
+    assert "持续为你创造价值" in text
+    assert "01 发现与筛选" in html
+    assert "02 今日判断" in html
+    assert "03 深度内容库" in html
+    assert "04 反馈回流" in html
 
 
 def test_home_loads_landing_assets_only_through_template_contract():
@@ -50,93 +106,37 @@ def test_home_loads_landing_assets_only_through_template_contract():
     assert 'js/landing.js' in html
 
 
-def test_home_places_brand_story_after_real_product_content():
+def test_landing_script_supports_dialog_download_copy_share_and_fallbacks():
+    source_text = LANDING_JS.read_text(encoding="utf-8")
+    for token in (
+        "showModal", "navigator.canShare", "navigator.share", "navigator.clipboard",
+        "clip_open", "clip_download", "clip_copy", "clip_share",
+        "文案已复制", "prefers-reduced-motion",
+    ):
+        assert token in source_text
+
+
+def test_home_has_one_cognition_share_dialog_with_complete_actions():
     _response, html = render_home()
-    assert 'id="why-noisefilter"' in html
-    assert "信息越来越多，认知却没有同步增长" in html
-    assert "让有限的注意力" in html
-    assert "发现与筛选" in html
-    assert "今日简报" in html
-    assert "深度内容库" in html
-    assert "飞书运营与反馈" in html
-    assert 'href="/daily"' in html
-    assert 'href="/search"' in html
-    assert html.index('href="/library"') < html.index('id="why-noisefilter"')
+    assert html.count('id="cognitionShareDialog"') == 1
+    assert 'id="cognitionCardPreview"' in html
+    assert 'id="cognitionDownloadButton"' in html
+    assert 'id="cognitionCopyButton"' in html
+    assert 'id="cognitionNativeShareButton"' in html
+    assert 'id="cognitionShareError"' in html
+    assert "图片暂时无法生成，但你仍可以复制文字分享" in html
+    assert "https://noise.example/daily/2026-07-11/cognition-card.png" in html
+    assert "https://noise.example/daily/2026-07-11" in html
 
 
-def test_landing_script_defines_header_media_and_reveal_states():
-    source = LANDING_JS.read_text(encoding="utf-8")
-    assert "IntersectionObserver" in source
-    assert "landing-header-paper" in source
-    assert "media-ready" in source
-    assert "media-failed" in source
-    assert "prefers-reduced-motion" in source
-    assert "landing-reveal-target" in source
-
-
-def test_landing_script_throttles_header_sync_on_scroll_with_animation_frame():
-    source = LANDING_JS.read_text(encoding="utf-8")
-    assert "requestAnimationFrame" in source
-    assert "window.addEventListener('scroll', scheduleHeaderSync, { passive: true })" in source
-
-
-def test_landing_mobile_keeps_semantic_search_pocket_available():
-    source = LANDING_CSS.read_text(encoding="utf-8")
-    assert "body.landing-page .pocket-search { display: flex; }" in source
-
-
-def test_landing_reduced_motion_avoids_forced_smooth_back_to_top():
-    _response, html = render_home()
-    assert "window.matchMedia('(prefers-reduced-motion: reduce)').matches" in html
-    assert "behavior: reducedMotion ? 'auto' : 'smooth'" in html
-
-
-def test_landing_video_exposes_keyboard_toggle_and_source_error_hook():
-    _response, html = render_home()
-    assert 'data-landing-video-source' in html
-    assert 'data-landing-video-toggle' in html
-    assert 'type="button"' in html
-    assert 'aria-pressed="true"' in html
-    assert 'data-landing-video-label' in html
-
-
-def test_landing_video_script_handles_reduced_motion_and_both_error_targets():
-    source = LANDING_JS.read_text(encoding="utf-8")
-    assert "video.pause()" in source
-    assert "media-user-enabled" in source
-    assert "source.addEventListener('error', markFailed" in source
-    assert "video.addEventListener('error', markFailed" in source
-    assert "toggle.addEventListener('click'" in source
-    assert "aria-pressed" in source
-
-
-def test_landing_search_pocket_restore_covers_600px_and_720px_boundary():
-    source = LANDING_CSS.read_text(encoding="utf-8")
-    match = re.search(
-        r"@media \(max-width: (\d+)px\) \{\s*"
-        r"body\.landing-page \.pocket-search \{ display: flex; \}",
-        source,
-    )
-    assert match, "Landing needs a scoped pocket-search restore media query"
-    restore_limit = int(match.group(1))
-    for width in (600, 720):
-        assert width <= restore_limit
-
-
-def test_landing_enables_page_scoped_smooth_scroll_with_reduced_motion_override():
-    source = LANDING_CSS.read_text(encoding="utf-8")
-    assert "html:has(body.landing-page) { scroll-behavior: smooth; }" in source
-    reduced = source[source.index("@media (prefers-reduced-motion: reduce)") :]
-    assert "html:has(body.landing-page) { scroll-behavior: auto; }" in reduced
-
-
-def test_landing_admin_unavailable_message_contrasts_in_both_header_states():
-    source = LANDING_CSS.read_text(encoding="utf-8")
-    assert "body.landing-page .daily-admin-unavailable { color: #fff0eb; }" in source
-    assert (
-        "body.landing-page .site-header.landing-header-paper .daily-admin-unavailable "
-        "{ color: #8a332e; }"
-    ) in source
+def test_landing_css_removes_old_video_and_feature_grid_language():
+    source_text = LANDING_CSS.read_text(encoding="utf-8")
+    assert ".landing-cognition" in source_text
+    assert ".landing-takeaway" in source_text
+    assert ".landing-closing" in source_text
+    assert ".landing-hero-media" not in source_text
+    assert ".brand-workflow" not in source_text
+    assert "linear-gradient" not in source_text
 
 
 if __name__ == "__main__":

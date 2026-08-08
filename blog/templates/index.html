@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}{% if issue %}降噪｜{{ issue.issue_date }} 值得知道的讨论{% else %}降噪{% endif %}{% endblock %}
+{% block title %}{% if issue %}降噪｜{{ issue.issue_date }} 今日认知{% else %}降噪{% endif %}{% endblock %}
 {% block body_class %}daily-page landing-page{% endblock %}
 {% block header_actions %}{% if is_admin %}{% include "_admin_daily_dialog.html" %}{% endif %}{% endblock %}
 {% block extra_styles %}
@@ -12,7 +12,7 @@
 <link rel="canonical" href="{{ canonical_url }}">
 <meta name="description" content="{{ issue.topics[0].why_ranked }}">
 <meta property="og:type" content="article">
-<meta property="og:title" content="降噪｜{{ issue.issue_date }} 值得知道的讨论">
+<meta property="og:title" content="降噪｜{{ issue.issue_date }} 今日认知">
 <meta property="og:description" content="{{ issue.topics[0].why_ranked }}">
 <meta property="og:url" content="{{ canonical_url }}">
 <meta property="og:image" content="{{ og_image_url }}">
@@ -26,73 +26,40 @@
 {% block hero %}{% include "_landing_hero.html" %}{% endblock %}
 
 {% block content %}
-{% include "_daily_brief.html" %}
-{% if issue %}
-<div class="daily-share">
-  {% if is_admin %}<a class="daily-xhs-export" href="{{ url_for('export_xhs', issue_date=issue.issue_date) }}">导出小红书 ↧</a>{% endif %}
-  <button id="dailyCopyButton" type="button" aria-live="polite">复制本期 ↗</button>
+<div class="landing-after">
+  <section class="landing-secondary" aria-labelledby="landingSecondaryTitle">
+    <div>
+      <h2 id="landingSecondaryTitle">如果你还想继续看</h2>
+      {% if issue and issue.topics|length > 1 %}
+      <div class="landing-secondary-list">
+        {% for topic in issue.topics[1:3] %}
+        <a class="landing-secondary-row" href="{{ url_for('daily_issue', issue_date=issue.issue_date) }}#topic-{{ topic.topic_id }}">
+          <span>TOP {{ topic.rank }}</span>
+          <strong>{{ topic.title }}</strong>
+          <i aria-hidden="true">→</i>
+        </a>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="landing-secondary-empty">今天没有为了凑数而留下更多内容。</p>
+      {% endif %}
+    </div>
+    <div class="landing-library">
+      <p class="landing-section-label">深度内容库</p>
+      <h2 id="landingLibraryTitle">让今天的判断，找到它过去的来处。</h2>
+      <a href="{{ url_for('library') }}">进入 {{ library_count }} 条深度内容 →</a>
+    </div>
+  </section>
+
+  <section class="landing-closing" aria-label="降噪的价值主张">
+    <p>少即是多，但更重要的是：<br>让少数真正重要的内容，<br>持续为你<em>创造价值。</em></p>
+    <ol class="landing-loop" aria-label="从信息到认知资产的闭环">
+      <li>01 发现与筛选</li>
+      <li>02 今日判断</li>
+      <li>03 深度内容库</li>
+      <li>04 反馈回流</li>
+    </ol>
+  </section>
+  {% include "_cognition_share_dialog.html" %}
 </div>
-{% include "_daily_attention.html" %}
-<script id="dailySharePayload" type="application/json">{{ {'text': share_text}|tojson }}</script>
-<script src="{{ url_for('static', filename='js/daily.js') }}" defer></script>
-{% endif %}
-
-<div class="library-entry">
-    <a href="{{ url_for('library') }}">深度内容库 · {{ library_count }} 条 AI 深度解读 →</a>
-</div>
-
-{% include "_brand_story.html" %}
-
-<!-- 悬浮搜索（哆啦A梦四维口袋） -->
-<div class="pocket-search" id="pocket">
-    <button class="pocket-btn" id="pocketBtn" aria-label="搜索 (⌘K)" title="用一句话找内容 (⌘K)">
-        <svg viewBox="0 0 56 56" width="30" height="30" aria-hidden="true">
-            <!-- 四维口袋：白底气泡 + 蓝色袋口 + 红色绳结 -->
-            <circle cx="28" cy="28" r="22" fill="#fff"/>
-            <path d="M9 27 a19 19 0 0 0 38 0 z" fill="#EAF6FC"/>
-            <path d="M9 27 Q28 39 47 27" fill="none" stroke="#2BA7DF" stroke-width="3.4" stroke-linecap="round"/>
-            <circle cx="28" cy="17.5" r="3.4" fill="#E23B3B"/>
-            <path d="M24.8 17.5 L18 13.5 M31.2 17.5 L38 13.5" stroke="#E23B3B" stroke-width="2.4" stroke-linecap="round"/>
-        </svg>
-    </button>
-    <form class="pocket-panel" action="/search" method="get" role="search">
-        <input type="search" name="q" id="pocketInput" placeholder="用一句话找内容" autocomplete="off">
-        <kbd class="pocket-kbd">⌘K</kbd>
-        <button type="submit" class="pocket-go" aria-label="搜索">找</button>
-    </form>
-</div>
-
-<button class="back-top" id="backTop" type="button" aria-label="返回顶部">
-    <span>↑</span>
-    返回顶部
-</button>
-
-<script>
-// 四维口袋搜索：点击展开 / ⌘K 唤起 / Esc 收起
-(function () {
-    const pocket = document.getElementById('pocket');
-    const btn = document.getElementById('pocketBtn');
-    const input = document.getElementById('pocketInput');
-    function open() { pocket.classList.add('open'); setTimeout(() => input.focus(), 60); }
-    function close() { pocket.classList.remove('open'); input.blur(); }
-    btn.addEventListener('click', () => pocket.classList.contains('open') ? close() : open());
-    document.addEventListener('keydown', e => {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); open(); }
-        else if (e.key === 'Escape' && pocket.classList.contains('open')) close();
-    });
-})();
-
-// 移动端返回顶部
-(function () {
-    const btn = document.getElementById('backTop');
-    if (!btn) return;
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    function toggle() {
-        btn.classList.toggle('show', window.scrollY > 520);
-    }
-    btn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' }));
-    window.addEventListener('scroll', toggle, { passive: true });
-    toggle();
-})();
-</script>
 {% endblock %}

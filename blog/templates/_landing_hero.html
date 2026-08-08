@@ -1,19 +1,67 @@
-<section class="landing-hero" aria-labelledby="landingHeroTitle" data-landing-hero>
-  <video class="landing-hero-media" autoplay loop muted playsinline preload="metadata" aria-hidden="true" data-landing-video>
-    <source src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260314_131748_f2ca2a28-fed7-44c8-b9a9-bd9acdd5ec31.mp4" type="video/mp4" data-landing-video-source>
-  </video>
-  <div class="landing-hero-shade" aria-hidden="true"></div>
-  <div class="landing-hero-content">
-    <p class="landing-kicker">NOISEFILTER · 降噪</p>
-    <h1 id="landingHeroTitle" aria-label="每天 3 分钟，知道 AI 世界发生了什么">每天 <em>3 分钟</em>，知道 <em>AI 世界</em>发生了什么</h1>
-    <p class="landing-hero-copy">从每天涌来的 AI 信息中，留下真正值得理解、记住和继续使用的变化。</p>
-    <div class="landing-hero-actions">
-      <a class="landing-primary-cta" href="#daily-brief">进入 AI 简报<span aria-hidden="true">↓</span></a>
-      <button class="landing-video-toggle" type="button" aria-pressed="true" aria-label="暂停背景视频" data-landing-video-toggle>
-        <span aria-hidden="true" data-landing-video-icon>Ⅱ</span>
-        <span data-landing-video-label>暂停背景视频</span>
-      </button>
-    </div>
+<section class="landing-cognition" aria-labelledby="landingHeroTitle">
+  <div class="landing-thesis">
+    <p class="landing-edition">{% if issue %}{{ issue.issue_date|replace('-', '.') }}{% else %}NOISEFILTER · 降噪{% endif %}</p>
+    <h1 id="landingHeroTitle">
+      降噪，不是让你<br>看得更少。
+      <span>而是让重要的信息，<br><em>留下来。</em></span>
+    </h1>
+    <p class="landing-thesis-copy">每天只留下一个值得长期记住的判断。</p>
   </div>
-  <p class="landing-scroll-cue" aria-hidden="true">CURATED DAILY · SCROLL</p>
+
+  {% if issue and issue.topics %}
+    {% set lead = issue.topics[0] %}
+    {% set takeaway = lead.why_ranked or issue.main_line or lead.what_happened %}
+    {% set observation = lead.missing_angle or issue.main_line or '这个变化会把下一步判断推向哪里。' %}
+    <article class="landing-takeaway" aria-labelledby="landingLeadTitle">
+      <p class="landing-section-label"><span>今日认知</span></p>
+      <div class="landing-source-line">
+        {% if lead.sources %}<span>{{ lead.sources[0].publisher }}</span>{% endif %}
+        {% if lead.category %}<span>{{ lead.category }}</span>{% endif %}
+      </div>
+      <h2 id="landingLeadTitle">{{ lead.title }}</h2>
+      <p class="landing-event">{{ lead.what_happened }}</p>
+
+      <div class="landing-judgment">
+        <div>
+          <span>今天带走这一句</span>
+          <p>{{ takeaway }}</p>
+        </div>
+        <div>
+          <span>接下来继续观察</span>
+          <p>{{ observation }}</p>
+        </div>
+      </div>
+
+      <div class="landing-takeaway-actions">
+        <div class="landing-primary-group">
+          <button id="cognitionClippingButton" class="landing-primary-action" type="button">生成我的认知剪报</button>
+          <small>保存到相册，再发给需要的人</small>
+        </div>
+        {% if lead.sources %}
+        <details class="landing-evidence">
+          <summary>查看依据</summary>
+          <ul>
+            {% for source in lead.sources %}
+            <li>{% if source.verification_status == 'unavailable' %}<span>{{ source.publisher }} · {{ source.title }}（来源暂不可访问）</span>{% else %}<a href="{{ source.canonical_url }}" target="_blank" rel="noopener">{{ source.publisher }} · {{ source.title }}</a>{% endif %}</li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endif %}
+      </div>
+    </article>
+  {% elif daily_error %}
+    <article class="landing-takeaway landing-takeaway-empty" aria-labelledby="landingErrorTitle">
+      <p class="landing-section-label"><span>今日认知</span></p>
+      <h2 id="landingErrorTitle">最新一期暂时无法读取</h2>
+      <p class="landing-event">已发布内容还在，只是暂时无法完整呈现。你仍可以查看往期判断和深度内容库。</p>
+      <a class="landing-text-action" href="{{ url_for('daily_archive') }}">查看往期判断 →</a>
+    </article>
+  {% else %}
+    <article class="landing-takeaway landing-takeaway-empty" aria-labelledby="landingEmptyTitle">
+      <p class="landing-section-label"><span>今日认知</span></p>
+      <h2 id="landingEmptyTitle">今天的判断还在编辑中</h2>
+      <p class="landing-event">不用刷新等待。值得长期记住的变化出现后，这里只会留下一条。</p>
+      <a class="landing-text-action" href="{{ url_for('daily_archive') }}">看看往期判断 →</a>
+    </article>
+  {% endif %}
 </section>

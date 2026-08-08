@@ -1,0 +1,36 @@
+{% if issue and issue.topics %}
+  {% set lead = issue.topics[0] %}
+  {% set judgment = lead.why_ranked or issue.main_line or lead.what_happened %}
+  {% set clipping_text = '我今天带走的判断：' ~ judgment ~ '\n\n来自《降噪》' ~ issue.issue_date ~ ' 今日认知\n' ~ canonical_url %}
+  <dialog id="cognitionShareDialog" class="cognition-share-dialog" aria-labelledby="cognitionShareTitle">
+    <div class="cognition-share-shell">
+      <header class="cognition-share-head">
+        <div>
+          <p>今日认知剪报</p>
+          <h2 id="cognitionShareTitle">这是你今天带走的判断</h2>
+        </div>
+        <button id="cognitionShareClose" class="cognition-share-close" type="button" aria-label="关闭认知剪报预览">关闭</button>
+      </header>
+
+      <figure class="cognition-card-frame">
+        <img id="cognitionCardPreview" src="{{ cognition_card_url }}" alt="{{ issue.issue_date }} 个人认知剪报：{{ judgment }}">
+      </figure>
+      <p id="cognitionShareError" class="cognition-share-error" role="status" hidden>图片暂时无法生成，但你仍可以复制文字分享。</p>
+
+      <div class="cognition-share-actions">
+        <a id="cognitionDownloadButton" class="cognition-share-primary" href="{{ cognition_card_url }}" download="noise-filter-cognition-{{ issue.issue_date }}.png">保存剪报</a>
+        <button id="cognitionCopyButton" type="button" aria-live="polite">复制分享文案</button>
+        <button id="cognitionNativeShareButton" type="button" hidden>分享给朋友</button>
+      </div>
+      <p class="cognition-share-note">保存到相册后，可以直接发布到朋友圈或小红书。</p>
+    </div>
+  </dialog>
+  <script id="cognitionSharePayload" type="application/json">{{ {
+    'date': issue.issue_date,
+    'judgment': judgment,
+    'shareText': clipping_text,
+    'imageUrl': cognition_card_url,
+    'canonicalUrl': canonical_url,
+    'filename': 'noise-filter-cognition-' ~ issue.issue_date ~ '.png'
+  }|tojson }}</script>
+{% endif %}

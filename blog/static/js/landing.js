@@ -1,119 +1,155 @@
 (function () {
-  if (!document.body.classList.contains('landing-page')) return;
+  const trigger = document.getElementById('cognitionClippingButton');
+  const dialog = document.getElementById('cognitionShareDialog');
+  const closeButton = document.getElementById('cognitionShareClose');
+  const preview = document.getElementById('cognitionCardPreview');
+  const downloadButton = document.getElementById('cognitionDownloadButton');
+  const copyButton = document.getElementById('cognitionCopyButton');
+  const nativeShareButton = document.getElementById('cognitionNativeShareButton');
+  const errorMessage = document.getElementById('cognitionShareError');
+  const payloadNode = document.getElementById('cognitionSharePayload');
+  if (!trigger || !dialog || !payloadNode) return;
 
-  document.documentElement.classList.add('js');
-  const header = document.querySelector('.site-header');
-  const hero = document.querySelector('[data-landing-hero]');
-  const video = document.querySelector('[data-landing-video]');
-  const source = document.querySelector('[data-landing-video-source]');
-  const toggle = document.querySelector('[data-landing-video-toggle]');
-  const toggleLabel = document.querySelector('[data-landing-video-label]');
-  const toggleIcon = document.querySelector('[data-landing-video-icon]');
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  function syncHeader() {
-    if (!header || !hero) return;
-    const usePaper = hero.getBoundingClientRect().bottom <= header.offsetHeight + 12;
-    header.classList.toggle('landing-header-paper', usePaper);
-  }
-
-  let headerSyncScheduled = false;
-  function scheduleHeaderSync() {
-    if (headerSyncScheduled) return;
-    headerSyncScheduled = true;
-    window.requestAnimationFrame(function () {
-      headerSyncScheduled = false;
-      syncHeader();
-    });
-  }
-  window.addEventListener('scroll', scheduleHeaderSync, { passive: true });
-  window.addEventListener('resize', scheduleHeaderSync, { passive: true });
-  syncHeader();
-
-  if (hero && video) {
-    let mediaFailed = false;
-    const syncVideoControl = function () {
-      if (!toggle) return;
-      if (mediaFailed) {
-        toggle.disabled = true;
-        toggle.setAttribute('aria-pressed', 'false');
-        toggle.setAttribute('aria-label', '背景视频不可用');
-        if (toggleLabel) toggleLabel.textContent = '背景视频不可用';
-        if (toggleIcon) toggleIcon.textContent = '×';
-        return;
-      }
-      const playing = !video.paused && !video.ended;
-      const label = playing ? '暂停背景视频' : '播放背景视频';
-      toggle.disabled = false;
-      toggle.setAttribute('aria-pressed', playing ? 'true' : 'false');
-      toggle.setAttribute('aria-label', label);
-      if (toggleLabel) toggleLabel.textContent = label;
-      if (toggleIcon) toggleIcon.textContent = playing ? 'Ⅱ' : '▶';
-    };
-    const markReady = function () {
-      if (mediaFailed) return;
-      hero.classList.add('media-ready');
-      syncVideoControl();
-    };
-    const markFailed = function () {
-      mediaFailed = true;
-      video.pause();
-      hero.classList.add('media-failed');
-      hero.classList.remove('media-ready');
-      hero.classList.remove('media-user-enabled');
-      syncVideoControl();
-    };
-    video.addEventListener('loadeddata', markReady, { once: true });
-    video.addEventListener('error', markFailed, { once: true });
-    if (source) source.addEventListener('error', markFailed, { once: true });
-    video.addEventListener('play', syncVideoControl);
-    video.addEventListener('pause', syncVideoControl);
-    if (reducedMotion) video.pause();
-    if (video.readyState >= 2) markReady();
-    syncVideoControl();
-
-    if (toggle) {
-      toggle.addEventListener('click', function () {
-        if (mediaFailed) return;
-        if (!video.paused) {
-          video.pause();
-          return;
-        }
-        if (reducedMotion) hero.classList.add('media-user-enabled');
-        const playRequest = video.play();
-        if (playRequest && typeof playRequest.catch === 'function') {
-          playRequest.catch(markFailed);
-        }
-      });
-    }
-  }
-
-  const revealSelectors = [
-    '.daily-masthead',
-    '.daily-topic',
-    '.daily-attention',
-    '.deep-library-heading',
-    '#card-grid .card',
-    '.brand-story-intro',
-    '.brand-story-belief',
-    '.brand-story-panel',
-    '.landing-final-actions'
-  ];
-  const revealTargets = document.querySelectorAll(revealSelectors.join(','));
-  revealTargets.forEach(function (element) { element.classList.add('landing-reveal-target'); });
-
-  if (reducedMotion || !('IntersectionObserver' in window)) {
-    revealTargets.forEach(function (element) { element.classList.add('is-visible'); });
+  let payload = {};
+  try {
+    payload = JSON.parse(payloadNode.textContent || '{}');
+  } catch (_error) {
     return;
   }
 
-  const revealObserver = new IntersectionObserver(function (entries, observer) {
-    entries.forEach(function (entry) {
-      if (!entry.isIntersecting) return;
-      entry.target.classList.add('is-visible');
-      observer.unobserve(entry.target);
-    });
-  }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const originalCopyLabel = copyButton ? copyButton.textContent : '';
+  let shareFile = null;
+  let sharePreparation = null;
 
-  revealTargets.forEach(function (element) { revealObserver.observe(element); });
+  function track(kind, label, href) {
+    fetch('/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: kind,
+        label: label,
+        href: href,
+        source: 'landing_cognition_clipping'
+      }),
+      keepalive: true
+    }).catch(function () {});
+  }
+
+  async function copy(value) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(value);
+    }
+    const area = document.createElement('textarea');
+    area.value = value;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('copy failed');
+  }
+
+  function showImageError() {
+    if (errorMessage) errorMessage.hidden = false;
+    if (preview) preview.hidden = true;
+    if (downloadButton) {
+      downloadButton.removeAttribute('href');
+      downloadButton.setAttribute('aria-disabled', 'true');
+    }
+    if (nativeShareButton) nativeShareButton.hidden = true;
+  }
+
+  async function prepareNativeShare() {
+    if (sharePreparation) return sharePreparation;
+    if (!payload.imageUrl || typeof File === 'undefined' ||
+        typeof navigator.canShare !== 'function' || typeof navigator.share !== 'function') {
+      return null;
+    }
+    sharePreparation = fetch(payload.imageUrl)
+      .then(function (response) {
+        if (!response.ok) throw new Error('image unavailable');
+        return response.blob();
+      })
+      .then(function (blob) {
+        const file = new File([blob], payload.filename, { type: 'image/png' });
+        if (!navigator.canShare({ files: [file] })) return null;
+        shareFile = file;
+        if (nativeShareButton) nativeShareButton.hidden = false;
+        return file;
+      })
+      .catch(function () {
+        shareFile = null;
+        showImageError();
+        return null;
+      });
+    return sharePreparation;
+  }
+
+  trigger.addEventListener('click', function () {
+    dialog.showModal();
+    track('clip_open', payload.judgment || '今日认知剪报', payload.canonicalUrl || '');
+    prepareNativeShare();
+  });
+
+  if (closeButton) {
+    closeButton.addEventListener('click', function () {
+      dialog.close();
+    });
+  }
+
+  dialog.addEventListener('click', function (event) {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    const inside = event.clientX >= rect.left && event.clientX <= rect.right &&
+      event.clientY >= rect.top && event.clientY <= rect.bottom;
+    if (!inside) dialog.close();
+  });
+
+  dialog.addEventListener('close', function () {
+    trigger.focus({ preventScroll: true });
+  });
+
+  if (preview) preview.addEventListener('error', showImageError);
+
+  if (downloadButton) {
+    downloadButton.addEventListener('click', function () {
+      if (!downloadButton.hasAttribute('href')) return;
+      track('clip_download', payload.judgment || '今日认知剪报', payload.imageUrl || '');
+    });
+  }
+
+  if (copyButton) {
+    copyButton.addEventListener('click', async function () {
+      try {
+        await copy(payload.shareText || '');
+        copyButton.textContent = '文案已复制';
+        if (!reduceMotion) copyButton.classList.add('is-success');
+        track('clip_copy', payload.judgment || '今日认知剪报', payload.canonicalUrl || '');
+      } catch (_error) {
+        copyButton.textContent = '复制失败，请长按选择文字';
+      }
+      copyButton.dataset.defaultLabel = originalCopyLabel;
+    });
+  }
+
+  if (nativeShareButton) {
+    nativeShareButton.addEventListener('click', async function () {
+      if (!shareFile) return;
+      try {
+        await navigator.share({
+          title: '降噪 · 今日认知剪报',
+          text: payload.shareText || '',
+          files: [shareFile]
+        });
+        track('clip_share', payload.judgment || '今日认知剪报', payload.canonicalUrl || '');
+      } catch (error) {
+        if (!error || error.name !== 'AbortError') {
+          nativeShareButton.textContent = '分享失败，请先保存剪报';
+        }
+      }
+    });
+  }
 })();
