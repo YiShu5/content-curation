@@ -1062,10 +1062,10 @@ def _combine_editor_payloads(previous, repair):
     previous_topics = previous.get("topics")
     previous_topics = previous_topics if isinstance(previous_topics, list) else []
     combined = {"topics": [*repair_topics, *previous_topics]}
-    if "main_line" in repair and isinstance(repair.get("main_line"), str):
-        combined["main_line"] = repair["main_line"]
-    elif isinstance(previous.get("main_line"), str):
+    if isinstance(previous.get("main_line"), str):
         combined["main_line"] = previous["main_line"]
+    elif isinstance(repair.get("main_line"), str):
+        combined["main_line"] = repair["main_line"]
     return combined
 
 

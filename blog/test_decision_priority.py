@@ -609,6 +609,25 @@ def test_editor_gets_one_repair_and_normalized_required_topic_moves_first():
     print("✓ 主编首次漏选只修复一次，归一化后 P0 确定性置顶")
 
 
+def test_repair_cannot_overwrite_a_valid_initial_main_line():
+    for repair_main_line in ("", "修复请求擅自改写的主线"):
+        draft, _prompts = _run_daily_draft_with_editor_responses([
+            {"main_line": "  首次\n主线  ", "topics": [_editor_topic(2, "普通话题")]},
+            {"main_line": repair_main_line, "topics": [_editor_topic(1, "Seedance 发布")]},
+        ])
+        assert draft["main_line"] == "首次 主线", repair_main_line
+
+    assert ts._combine_editor_payloads(
+        {"topics": [], "main_line": 42},
+        {"topics": [], "main_line": "修复主线"},
+    )["main_line"] == "修复主线"
+    assert ts._combine_editor_payloads(
+        {"topics": []},
+        {"topics": [], "main_line": "修复主线"},
+    )["main_line"] == "修复主线"
+    print("✓ 修复请求不能用空值或新文案改写首次有效主线")
+
+
 def test_repair_prompt_uses_final_readable_index_after_unreadable_p0():
     unreadable = _release_item(
         "https://astra.example.com/model", "Astra", title="Astra 1 API 正式上线",
@@ -696,6 +715,7 @@ if __name__ == "__main__":
     test_mandatory_requires_original_and_normalized_readable_source()
     test_low_candidate_limit_reads_best_p0_by_exact_priority_tuple()
     test_editor_gets_one_repair_and_normalized_required_topic_moves_first()
+    test_repair_cannot_overwrite_a_valid_initial_main_line()
     test_repair_prompt_uses_final_readable_index_after_unreadable_p0()
     test_second_omission_and_zero_limit_record_only_nonempty_priority_omissions()
     test_prompt_injection_looking_content_cannot_change_computed_mandatory_set()
