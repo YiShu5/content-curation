@@ -151,6 +151,69 @@ def test_duplicate_model_cluster_selection_is_ignored_and_reranked():
     assert [topic["rank"] for topic in draft["topics"]] == [1, 2]
 
 
+def test_required_topics_are_normalized_then_ordered_and_bool_index_is_rejected():
+    rows = [
+        item("First", "https://first.test/release", "First"),
+        item("Required B", "https://required-b.test/release", "Required B"),
+        item("Required A", "https://required-a.test/release", "Required A"),
+    ]
+    clusters = build_clusters(rows, [
+        {"member_indices": [1]}, {"member_indices": [2]}, {"member_indices": [3]},
+    ])
+    payload = {"topics": [
+        editor_topic(1, "Editor first"),
+        {**editor_topic(True, "Boolean is not cluster one")},
+        editor_topic(3, "Required A"),
+        editor_topic(2, "Required B"),
+        editor_topic(3, "Duplicate required A"),
+        {"cluster_index": 99},
+        {},
+    ]}
+    draft = build_daily_draft(
+        clusters, payload, draft_date="2026-08-08",
+        generated_at="2026-08-08 08:35", window_hours=48,
+        required_cluster_indices=[2, 3],
+    )
+    assert [topic["title"] for topic in draft["topics"]] == [
+        "Required B", "Required A", "Editor first",
+    ]
+    assert draft["required_priority_topic_ids"] == [
+        clusters[1]["topic_id"], clusters[2]["topic_id"],
+    ]
+    assert "priority_omissions" not in draft
+
+
+def test_required_omissions_are_computed_from_normalized_final_topics():
+    rows = [
+        item("Required", "https://required.test/release", "Required"),
+        item("Other", "https://other.test/release", "Other"),
+    ]
+    clusters = build_clusters(rows, [
+        {"member_indices": [1]}, {"member_indices": [2]},
+    ])
+    malformed = {"topics": [
+        {**editor_topic(True, "Boolean")},
+        editor_topic(2, "Other"),
+        editor_topic(2, "Duplicate"),
+        {},
+    ]}
+    draft = build_daily_draft(
+        clusters, malformed, draft_date="2026-08-08",
+        generated_at="2026-08-08 08:35", window_hours=48,
+        required_cluster_indices=[1],
+    )
+    assert [topic["topic_id"] for topic in draft["topics"]] == [clusters[1]["topic_id"]]
+    assert draft["priority_omissions"] == [clusters[0]["topic_id"]]
+
+    empty = build_daily_draft(
+        clusters, {"topics": []}, draft_date="2026-08-08",
+        generated_at="2026-08-08 08:35", window_hours=48,
+        max_topics=0, required_cluster_indices=[1],
+    )
+    assert empty["topics"] == []
+    assert empty["priority_omissions"] == [clusters[0]["topic_id"]]
+
+
 def test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster():
     rows = [
         item(
@@ -380,6 +443,8 @@ if __name__ == "__main__":
     test_llm_source_count_is_ignored_and_rank_is_contiguous()
     test_topic_id_is_stable_when_cluster_input_order_changes()
     test_duplicate_model_cluster_selection_is_ignored_and_reranked()
+    test_required_topics_are_normalized_then_ordered_and_bool_index_is_rejected()
+    test_required_omissions_are_computed_from_normalized_final_topics()
     test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster()
     test_attention_split_is_disjoint_and_uses_supported_statuses()
     test_main_line_is_cleaned_truncated_and_defaults_empty()

@@ -5,7 +5,13 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from daily_editor import apply_selection, append_editor_event, revision_draft, trusted_draft
+from daily_editor import (
+    apply_selection,
+    append_editor_event,
+    revision_draft,
+    trusted_draft,
+    validate_first_publish_priority,
+)
 
 
 def source(source_id="real", status="readable", publisher_key="official.ai"):
@@ -124,6 +130,32 @@ def test_trusted_draft_requires_fresh_matching_well_formed_cache():
     for key in ("topics", "candidates", "attention"):
         bad = deepcopy(valid); bad["daily_draft"][key] = {}
         assert_raises(lambda bad=bad: trusted_draft(bad, expected_date="2026-07-11"))
+
+    # Historical drafts without P0 metadata remain valid. When present, both
+    # fields are strict lists of unique, non-empty topic IDs and omissions must
+    # be a subset of the required set.
+    malformed = (
+        {"required_priority_topic_ids": "topic-a"},
+        {"priority_omissions": "topic-a"},
+        {"required_priority_topic_ids": [True]},
+        {"required_priority_topic_ids": ["topic-a", "topic-a"]},
+        {"required_priority_topic_ids": ["topic-a"], "priority_omissions": ["topic-b"]},
+        {"required_priority_topic_ids": [], "priority_omissions": []},
+    )
+    for extra in malformed:
+        bad = deepcopy(valid); bad["daily_draft"].update(extra)
+        assert_raises(lambda bad=bad: trusted_draft(bad, expected_date="2026-07-11"))
+
+
+def test_first_publish_priority_gate_uses_final_selected_topic_ids():
+    draft = draft_fixture()
+    draft["required_priority_topic_ids"] = ["topic-b"]
+    draft["priority_omissions"] = ["topic-b"]
+    assert_raises(lambda: validate_first_publish_priority(draft, []))
+
+    draft.pop("priority_omissions")
+    assert_raises(lambda: validate_first_publish_priority(draft, [topic("topic-a")]))
+    validate_first_publish_priority(draft, [topic("topic-b")])
 
 
 def test_revision_draft_preserves_history_and_only_merges_same_topic_evidence():

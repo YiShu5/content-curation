@@ -62,6 +62,13 @@ def cache_fixture(*, draft_date=TODAY, topics=None, attention=None):
     }
 
 
+def with_priority(cache, *, required, omissions=None):
+    cache["daily_draft"]["required_priority_topic_ids"] = list(required)
+    if omissions is not None:
+        cache["daily_draft"]["priority_omissions"] = list(omissions)
+    return cache
+
+
 def run(cache, tmp):
     store = DailyIssueStore(Path(tmp) / "issues", TZ)
     log = Path(tmp) / "events.jsonl"
@@ -103,6 +110,30 @@ def test_no_qualified_topics_skips_without_error():
         code, message, store, _ = run(cache_fixture(topics=[]), tmp)
         assert code == 0
         assert "宁缺毋滥" in message
+        assert store.get(TODAY) is None
+
+
+def test_priority_omission_blocks_before_empty_topic_skip_and_writes_nothing():
+    with TemporaryDirectory() as tmp:
+        cache = with_priority(
+            cache_fixture(topics=[]), required=["topic-release"],
+            omissions=["topic-release"],
+        )
+        code, message, store, _ = run(cache, tmp)
+        assert code == 1
+        assert "P0" in message or "优先" in message
+        assert store.get(TODAY) is None
+
+
+def test_auto_publish_rechecks_selected_ids_even_without_omission_metadata():
+    with TemporaryDirectory() as tmp:
+        cache = with_priority(
+            cache_fixture(topics=[topic("topic-other", 1)]),
+            required=["topic-release"],
+        )
+        code, message, store, _ = run(cache, tmp)
+        assert code == 1
+        assert "topic-release" in message
         assert store.get(TODAY) is None
 
 

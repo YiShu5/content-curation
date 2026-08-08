@@ -281,6 +281,8 @@ def _base_topic(cluster):
 def normalize_editor_topic(raw, clusters, rank):
     if not isinstance(raw, dict):
         return None
+    if isinstance(raw.get("cluster_index"), bool):
+        return None
     try:
         cluster_index = int(raw.get("cluster_index"))
     except (TypeError, ValueError):
@@ -346,20 +348,26 @@ def build_daily_draft(
     generated_at,
     window_hours,
     max_topics=3,
+    required_cluster_indices=None,
 ):
     clusters = [cluster for cluster in (clusters or []) if isinstance(cluster, dict)]
     raw_topics = (editor_payload or {}).get("topics") if isinstance(editor_payload, dict) else []
     raw_topics = raw_topics if isinstance(raw_topics, list) else []
     topic_limit = min(3, max(0, _safe_int(max_topics, 3)))
-    topics = []
+    required_indices = []
+    for value in required_cluster_indices or []:
+        if isinstance(value, bool) or not isinstance(value, int):
+            continue
+        if 1 <= value <= len(clusters) and value not in required_indices:
+            required_indices.append(value)
+
+    normalized_topics = []
     used_cluster_indices = set()
     used_topic_ids = set()
     selected_source_keys = set()
 
     for raw in raw_topics:
-        if len(topics) >= topic_limit:
-            break
-        normalized = normalize_editor_topic(raw, clusters, len(topics) + 1)
+        normalized = normalize_editor_topic(raw, clusters, len(normalized_topics) + 1)
         if normalized is None:
             continue
         cluster_index = normalized["cluster_index"]
@@ -371,11 +379,34 @@ def build_daily_draft(
             or source_keys & selected_source_keys
         ):
             continue
-        normalized["rank"] = len(topics) + 1
-        topics.append(normalized)
+        normalized_topics.append(normalized)
         used_cluster_indices.add(cluster_index)
         used_topic_ids.add(topic_id)
         selected_source_keys.update(source_keys)
+
+    by_cluster_index = {
+        topic["cluster_index"]: topic for topic in normalized_topics
+    }
+    required_topics = [
+        by_cluster_index[index]
+        for index in required_indices if index in by_cluster_index
+    ]
+    required_set = set(required_indices)
+    ordered_topics = required_topics + [
+        topic for topic in normalized_topics
+        if topic["cluster_index"] not in required_set
+    ]
+    topics = ordered_topics[:topic_limit]
+    for rank, topic in enumerate(topics, 1):
+        topic["rank"] = rank
+
+    # Candidate membership depends on the final (possibly capped) selection,
+    # not every valid row the untrusted editor happened to emit.
+    used_cluster_indices = {topic["cluster_index"] for topic in topics}
+    used_topic_ids = {topic["topic_id"] for topic in topics}
+    selected_source_keys = set().union(
+        *(topic_source_keys(topic) for topic in topics)
+    ) if topics else set()
 
     candidates = []
     candidate_ids = set()
@@ -417,7 +448,7 @@ def build_daily_draft(
     )
     if not isinstance(raw_main_line, str):
         raw_main_line = ""  # LLM 形状漂移（列表/字典）按空丢弃，否则 repr 垃圾会直达自动发布
-    return {
+    draft = {
         "schema_version": 1,
         "draft_date": str(draft_date or ""),
         "generated_at": str(generated_at or ""),
@@ -433,6 +464,18 @@ def build_daily_draft(
             "clustered_topics": len(clusters),
         },
     }
+    required_topic_ids = [
+        str(clusters[index - 1].get("topic_id") or "")
+        for index in required_indices
+        if str(clusters[index - 1].get("topic_id") or "")
+    ]
+    if required_topic_ids:
+        draft["required_priority_topic_ids"] = required_topic_ids
+        selected_ids = {str(topic.get("topic_id") or "") for topic in topics}
+        omissions = [topic_id for topic_id in required_topic_ids if topic_id not in selected_ids]
+        if omissions:
+            draft["priority_omissions"] = omissions
+    return draft
 
 
 def _attention_priority(topic):
