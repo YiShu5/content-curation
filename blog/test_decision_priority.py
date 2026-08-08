@@ -91,11 +91,20 @@ def test_p0_rejects_lookalike_non_releases():
             title="Seedance 2.5 model 正式发布 — correction: it did NOT launch",
             summary="The earlier launch claim was incorrect.",
         ),
+        "chinese negated launch": _seedance_launch(
+            title="Seedance 2.5 模型并未正式发布",
+        ),
+        "chinese not formal release": _seedance_launch(
+            title="Seedance 2.5 模型不是正式发布",
+        ),
+        "chinese not yet released": _seedance_launch(
+            title="Seedance 2.5 模型尚未发布",
+        ),
     }
 
     for name, item in cases.items():
         assert ts._decision_priority_kind(item) is None, name
-    print("✓ 传闻、泄漏、跑分、延期、接入、小更新、beta、非 AI API、支持与否定发布均不误判 P0")
+    print("✓ 传闻、泄漏、跑分、延期、接入、小更新、beta、非 AI API、支持与中英文否定发布均不误判 P0")
 
 
 def test_cluster_prompt_contains_editorial_decision_evidence():
@@ -125,10 +134,34 @@ def test_cluster_score_display_rejects_non_numeric_internal_values():
     print("✓ NaN、布尔与对象 score 不会崩溃或伪装成讨论度")
 
 
+def test_score_normalization_orders_candidates_and_keeps_buzz_safe():
+    pool = ts._pool_candidates([
+        {"title": "数字分", "score": 90},
+        {"title": "数字字符串分", "score": "80"},
+        {"title": "布尔分", "score": True},
+        {"title": "对象分", "score": {"score": 999}},
+        {"title": "NaN 分", "score": float("nan")},
+    ])
+    assert [item["title"] for item in pool] == [
+        "数字分", "数字字符串分", "布尔分", "对象分", "NaN 分",
+    ]
+
+    for value in (True, {"score": 99}, float("nan")):
+        item = {
+            "title": "热议项", "summary": "viral", "source": "Hacker News",
+            "url": "https://example.com/buzz", "score": value,
+        }
+        buzz = ts._buzz_signal_kind(item)
+        assert buzz and buzz["level"] == 2, (value, buzz)
+        assert ts._make_attention_item(item, buzz)["score"] == 0
+    print("✓ 排序与热议链路将异常 score 降为零且不崩溃")
+
+
 if __name__ == "__main__":
     test_formal_seedance_api_launch_is_p0_and_outranks_model_research()
     test_conservative_english_model_release_vocabulary_accepts_true_positives()
     test_p0_rejects_lookalike_non_releases()
     test_cluster_prompt_contains_editorial_decision_evidence()
     test_cluster_score_display_rejects_non_numeric_internal_values()
+    test_score_normalization_orders_candidates_and_keeps_buzz_safe()
     print("✓ decision-priority 全部通过")

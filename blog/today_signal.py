@@ -96,6 +96,7 @@ DECISION_FORMAL_LAUNCH_TERMS = (
 )
 DECISION_EXCLUSION_TERMS = (
     "传闻", "爆料", "泄漏", "流出", "即将发布", "即将上线", "预告",
+    "并未正式发布", "不是正式发布", "尚未发布",
     "延期", "延后", "推迟", "跑分", "基准测试", "小更新", "版本更新",
     "优化更新", "内测", "公测", "测试版", "测试开放", "接入", "集成", "支持",
     "rumor", "rumour", "rumored", "leak", "leaked", "benchmark",
@@ -558,7 +559,7 @@ def _buzz_signal_kind(item):
     """识别“很多人正在提，但系统未必选中”的浮现候选。"""
     text = _item_text(item)
     source = str(item.get("source") or "").lower()
-    score = int(item.get("score") or 0)
+    score = _internal_discussion_score(item.get("score"))
     priority = _priority_signal_kind(item)
     if priority:
         return {
@@ -606,7 +607,7 @@ def _make_attention_item(item, buzz):
         "buzz_reason": buzz.get("reason") or "",
         "buzz_level": buzz.get("level") or 1,
         "suggested_slot": buzz.get("suggested_slot") or "industry_trend",
-        "score": int(item.get("score") or 0),
+        "score": _internal_discussion_score(item.get("score")),
         "publishedAt": item.get("publishedAt") or item.get("published_at") or "",
         "verification_label": "待你确认",
     }
@@ -691,7 +692,7 @@ def _pool_candidates(news):
         key=lambda n: (
             _priority_rank(n),
             1 if n.get("category") == "tip" else 0,
-            n.get("score") or 0,
+            _internal_discussion_score(n.get("score")),
         ),
         reverse=True,
     )[:PRESELECT]
