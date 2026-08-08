@@ -106,10 +106,18 @@ def test_p0_rejects_lookalike_non_releases():
         "chinese not formally released": _seedance_launch(
             title="Seedance 2.5 模型未正式发布",
         ),
+        "source and URL bait": {
+            "title": "Pricing page is generally available",
+            "summary": "Only billing docs changed.",
+            "source": "Sora model documentation",
+            "url": "https://example.com/sora-model/pricing",
+        },
     }
 
     for name, item in cases.items():
         assert ts._decision_priority_kind(item) is None, name
+    for malformed in ("Seedance 2.5 API 正式上线", ["model", "release"], True, 1):
+        assert ts._decision_priority_kind(malformed) is None, malformed
     print("✓ 传闻、泄漏、跑分、延期、接入、小更新、beta、非 AI API、支持与中英文否定发布均不误判 P0")
 
 
@@ -347,6 +355,11 @@ def _readable_release_cluster(product, version, *, score, source_count=1, surfac
     cluster["primary_item"]["_original"] = {
         "readable": True, "text": f"{product} {version} release evidence",
     }
+    primary_url = ts.topic_drafts.canonicalize_url(cluster["primary_item"]["url"])
+    for source in cluster["sources"]:
+        source["verification_status"] = (
+            "readable" if source["canonical_url"] == primary_url else "unchecked"
+        )
     return cluster
 
 
@@ -364,6 +377,18 @@ def test_p0_clusters_are_moved_before_shortlist_cutoff():
     assert ordered[0]["topic_id"] == release["topic_id"]
     assert [c["topic_id"] for c in ordered[1:]] == [c["topic_id"] for c in normal]
     assert release in ordered[:ts.SHORTLIST_N]
+    calls = []
+    old_read = ts.read_original
+    try:
+        ts.read_original = lambda url: calls.append(url) or {
+            "readable": True, "text": "readable evidence",
+        }
+        readable = ts._read_cluster_primaries(raw, limit=12)
+    finally:
+        ts.read_original = old_read
+    assert release["topic_id"] in {cluster["topic_id"] for cluster in readable}
+    assert release["primary_item"]["url"] in calls
+    assert normal[-1]["primary_item"]["url"] not in calls
     print("✓ 聚类模型把 P0 放在第 13 也无法逃过 shortlist")
 
 
@@ -377,13 +402,13 @@ def test_mandatory_p0_qualification_and_stable_evidence_first_order():
     assert len(ts._mandatory_priority_cluster_indices([two_sources, score_85])) == 2
 
     events = [
+        _readable_release_cluster("Delta", "4", score=100, source_count=1),
+        _readable_release_cluster("Charlie", "3", score=90, source_count=2),
         _readable_release_cluster("Astra", "1", score=80, source_count=3),
         _readable_release_cluster("Bravo", "2", score=95, source_count=2),
-        _readable_release_cluster("Charlie", "3", score=90, source_count=2),
-        _readable_release_cluster("Delta", "4", score=100, source_count=1),
     ]
     required = ts._mandatory_priority_cluster_indices(events)
-    assert required == [1, 2, 3], required
+    assert required == [3, 4, 2], required
 
     tied = [
         _readable_release_cluster("Echo", "5", score=90, source_count=2),
@@ -431,10 +456,95 @@ def test_unrelated_coclustered_source_does_not_inflate_p0_evidence():
     )[0]
     cluster["primary_item"] = dict(cluster["primary_item"])
     cluster["primary_item"]["_original"] = {"readable": True, "text": "official evidence"}
+    for source in cluster["sources"]:
+        source["verification_status"] = (
+            "readable" if source["canonical_url"] == ts.topic_drafts.canonicalize_url(primary["url"])
+            else "unchecked"
+        )
     assert len(cluster["sources"]) == 2
     assert ts._decision_source_count(cluster) == 1
     assert ts._mandatory_priority_cluster_indices([cluster]) == []
     print("✓ 错聚类的其他模型不会虚增 P0 证据强度")
+
+
+def test_exact_release_identity_is_merged_across_split_llm_clusters():
+    first = _release_item(
+        "https://official.example.com/seedance", "Official",
+        title="Seedance 2.5 API 正式上线", score=81, is_primary=True,
+    )
+    second = _release_item(
+        "https://media.example.com/seedance", "Media",
+        title="Seedance 2.5 API is generally available",
+        summary="Seedance 2.5 video generation model API is generally available.", score=80,
+    )
+    split = ts.topic_drafts.build_clusters(
+        [first, second], [{"member_indices": [1]}, {"member_indices": [2]}],
+    )
+    merged = ts._merge_exact_release_clusters(split)
+    reversed_merged = ts._merge_exact_release_clusters(list(reversed(split)))
+    assert len(merged) == 1
+    assert len(merged[0]["sources"]) == 2
+    assert merged[0]["topic_id"] == reversed_merged[0]["topic_id"]
+    assert merged[0]["primary_item"]["url"] == reversed_merged[0]["primary_item"]["url"]
+
+    old_read = ts.read_original
+    try:
+        ts.read_original = lambda _url: {"readable": True, "text": "verified release"}
+        readable = ts._read_cluster_primaries(merged)
+    finally:
+        ts.read_original = old_read
+    assert ts._decision_source_count(readable[0]) == 2
+    assert ts._mandatory_priority_cluster_indices(readable) == [1]
+
+    duplicate_high = ts._merge_exact_release_clusters([
+        _readable_release_cluster("Sora", "3", score=99),
+        _readable_release_cluster("Sora", "3", score=98),
+        _readable_release_cluster("Kling", "2.1", score=97),
+    ])
+    assert len(duplicate_high) == 2
+    assert len(ts._mandatory_priority_cluster_indices(duplicate_high)) == 2
+    print("✓ 同一 exact release identity 跨簇确定性合并，不重复占 P0 槽位")
+
+
+def test_mandatory_requires_original_and_normalized_readable_source():
+    cluster = _readable_release_cluster("Seedance", "2.5", score=90)
+    no_source_mark = dict(cluster)
+    no_source_mark["sources"] = [dict(source, verification_status="unchecked") for source in cluster["sources"]]
+    assert ts._mandatory_priority_cluster_indices([no_source_mark]) == []
+
+    wrong_source_mark = dict(no_source_mark)
+    wrong_source_mark["sources"] = [
+        *no_source_mark["sources"],
+        {
+            "canonical_url": "https://unrelated.example.com/story",
+            "publisher_key": "unrelated.example.com",
+            "verification_status": "readable",
+        },
+    ]
+    assert ts._mandatory_priority_cluster_indices([wrong_source_mark]) == []
+
+    no_original = dict(cluster)
+    no_original["primary_item"] = dict(cluster["primary_item"])
+    no_original["primary_item"]["_original"] = {"readable": False, "text": ""}
+    assert ts._mandatory_priority_cluster_indices([no_original]) == []
+    assert ts._mandatory_priority_cluster_indices([cluster]) == [1]
+    print("✓ mandatory P0 同时要求有效原文与归一化 readable 来源")
+
+
+def test_low_candidate_limit_reads_best_p0_by_exact_priority_tuple():
+    events = [
+        _readable_release_cluster("Delta", "4", score=100, source_count=1),
+        _readable_release_cluster("Astra", "1", score=80, source_count=3),
+        _readable_release_cluster("Bravo", "2", score=95, source_count=2),
+    ]
+    old_read = ts.read_original
+    try:
+        ts.read_original = lambda _url: {"readable": True, "text": "verified"}
+        readable = ts._read_cluster_primaries(events, limit=1)
+    finally:
+        ts.read_original = old_read
+    assert [cluster["topic_id"] for cluster in readable] == [events[1]["topic_id"]]
+    print("✓ max_candidates=1 仍按证据、讨论度、topic_id 选最强 P0")
 
 
 def _editor_topic(index, title):
@@ -485,15 +595,51 @@ def _run_daily_draft_with_editor_responses(editor_responses, *, max_topics=3, in
 
 def test_editor_gets_one_repair_and_normalized_required_topic_moves_first():
     draft, prompts = _run_daily_draft_with_editor_responses([
-        {"topics": [_editor_topic(2, "普通话题")]},
-        {"topics": [_editor_topic(2, "普通话题"), _editor_topic(1, "Seedance 发布")]},
+        {"main_line": "首次主线", "topics": [_editor_topic(2, "普通话题")]},
+        {"topics": [_editor_topic(1, "Seedance 发布")]},
     ])
     assert len(prompts) == 3
     assert "必须包含以下可读事件簇编号：1" in prompts[-1]
+    assert "video_queries" in prompts[-1] and "main_line" in prompts[-1]
     assert draft["topics"][0]["title"] == "Seedance 发布"
+    assert [topic["title"] for topic in draft["topics"]] == ["Seedance 发布", "普通话题"]
+    assert draft["main_line"] == "首次主线"
     assert "priority_omissions" not in draft
     assert draft["required_priority_topic_ids"] == [draft["topics"][0]["topic_id"]]
     print("✓ 主编首次漏选只修复一次，归一化后 P0 确定性置顶")
+
+
+def test_repair_prompt_uses_final_readable_index_after_unreadable_p0():
+    unreadable = _release_item(
+        "https://astra.example.com/model", "Astra", title="Astra 1 API 正式上线",
+        summary="Astra 1 生成模型 API 已正式开放。", score=99,
+    )
+    readable = _seedance_launch(score=90)
+    responses = iter([
+        {"clusters": [{"member_indices": [1]}, {"member_indices": [2]}]},
+        {"topics": []},
+        {"topics": [_editor_topic(1, "Seedance 发布")]},
+    ])
+    prompts = []
+    old_chat, old_read = ts._chat_json, ts.read_original
+    try:
+        ts._chat_json = lambda prompt, **_kwargs: prompts.append(prompt) or next(responses)
+        ts.read_original = lambda url: (
+            {"readable": False, "text": "failed"}
+            if url == unreadable["url"] else
+            {"readable": True, "text": "verified"}
+        )
+        draft = ts._build_daily_draft(
+            [unreadable, readable],
+            {"editorial_rules": {"window_hours": 48},
+             "daily_brief": {"max_candidates": 12, "max_topics": 3}},
+        )
+    finally:
+        ts._chat_json, ts.read_original = old_chat, old_read
+    assert "必须包含以下可读事件簇编号：1" in prompts[-1]
+    assert draft["topics"][0]["title"] == "Seedance 发布"
+    assert "priority_omissions" not in draft
+    print("✓ 修复提示使用删除不可读簇后的最终坐标 1")
 
 
 def test_second_omission_and_zero_limit_record_only_nonempty_priority_omissions():
@@ -546,7 +692,11 @@ if __name__ == "__main__":
     test_mandatory_p0_qualification_and_stable_evidence_first_order()
     test_required_indices_use_final_readable_cluster_coordinates()
     test_unrelated_coclustered_source_does_not_inflate_p0_evidence()
+    test_exact_release_identity_is_merged_across_split_llm_clusters()
+    test_mandatory_requires_original_and_normalized_readable_source()
+    test_low_candidate_limit_reads_best_p0_by_exact_priority_tuple()
     test_editor_gets_one_repair_and_normalized_required_topic_moves_first()
+    test_repair_prompt_uses_final_readable_index_after_unreadable_p0()
     test_second_omission_and_zero_limit_record_only_nonempty_priority_omissions()
     test_prompt_injection_looking_content_cannot_change_computed_mandatory_set()
     print("✓ decision-priority 全部通过")

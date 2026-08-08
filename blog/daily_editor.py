@@ -31,10 +31,25 @@ def _priority_topic_ids(draft, key, *, optional=True):
 def _validate_priority_metadata(draft):
     required = _priority_topic_ids(draft, "required_priority_topic_ids")
     omissions = _priority_topic_ids(draft, "priority_omissions")
+    if required is not None and len(required) > 3:
+        raise ValueError("今日候选 P0 数据结构异常")
     if omissions is not None and required is None:
         raise ValueError("今日候选 P0 数据结构异常")
     if omissions is not None and not set(omissions).issubset(set(required or [])):
         raise ValueError("今日候选 P0 数据结构异常")
+    if required is not None or omissions is not None:
+        pool_ids = []
+        for group in ("topics", "candidates", "attention"):
+            for topic in draft.get(group) or []:
+                if not isinstance(topic, dict):
+                    continue
+                topic_id = str(topic.get("topic_id") or "").strip()
+                if topic_id:
+                    pool_ids.append(topic_id)
+        if len(pool_ids) != len(set(pool_ids)):
+            raise ValueError("今日候选 P0 数据结构异常")
+        if required is not None and not set(required).issubset(set(pool_ids)):
+            raise ValueError("今日候选 P0 数据结构异常")
     return required or [], omissions or []
 
 

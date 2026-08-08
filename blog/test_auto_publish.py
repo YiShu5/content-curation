@@ -119,6 +119,7 @@ def test_priority_omission_blocks_before_empty_topic_skip_and_writes_nothing():
             cache_fixture(topics=[]), required=["topic-release"],
             omissions=["topic-release"],
         )
+        cache["daily_draft"]["candidates"] = [topic("topic-release", 0)]
         code, message, store, _ = run(cache, tmp)
         assert code == 1
         assert "P0" in message or "优先" in message
@@ -131,6 +132,7 @@ def test_auto_publish_rechecks_selected_ids_even_without_omission_metadata():
             cache_fixture(topics=[topic("topic-other", 1)]),
             required=["topic-release"],
         )
+        cache["daily_draft"]["candidates"] = [topic("topic-release", 0)]
         code, message, store, _ = run(cache, tmp)
         assert code == 1
         assert "topic-release" in message

@@ -138,13 +138,29 @@ def test_trusted_draft_requires_fresh_matching_well_formed_cache():
         {"required_priority_topic_ids": "topic-a"},
         {"priority_omissions": "topic-a"},
         {"required_priority_topic_ids": [True]},
+        {"required_priority_topic_ids": [""]},
+        {"required_priority_topic_ids": ["   "]},
+        {"required_priority_topic_ids": [1]},
         {"required_priority_topic_ids": ["topic-a", "topic-a"]},
         {"required_priority_topic_ids": ["topic-a"], "priority_omissions": ["topic-b"]},
+        {"required_priority_topic_ids": ["topic-a"], "priority_omissions": [""]},
+        {"required_priority_topic_ids": ["topic-a"], "priority_omissions": ["topic-a", "topic-a"]},
+        {"required_priority_topic_ids": ["missing-from-pool"]},
+        {"required_priority_topic_ids": ["topic-a", "topic-b", "topic-c", "topic-d"]},
         {"required_priority_topic_ids": [], "priority_omissions": []},
     )
     for extra in malformed:
         bad = deepcopy(valid); bad["daily_draft"].update(extra)
         assert_raises(lambda bad=bad: trusted_draft(bad, expected_date="2026-07-11"))
+
+    duplicate_pool = deepcopy(valid)
+    duplicate_pool["daily_draft"]["required_priority_topic_ids"] = ["topic-a"]
+    duplicate_pool["daily_draft"]["candidates"].append(topic("topic-a", 0, "duplicate"))
+    assert_raises(lambda: trusted_draft(duplicate_pool, expected_date="2026-07-11"))
+
+    legacy_duplicate_pool = deepcopy(valid)
+    legacy_duplicate_pool["daily_draft"]["candidates"].append(topic("topic-a", 0, "duplicate"))
+    assert trusted_draft(legacy_duplicate_pool, expected_date="2026-07-11")
 
 
 def test_first_publish_priority_gate_uses_final_selected_topic_ids():
@@ -164,12 +180,16 @@ def test_revision_draft_preserves_history_and_only_merges_same_topic_evidence():
         "topics": [topic()], "attention": [topic("topic-c", 0, "old-c") | {"attention_status": "watch"}],
     }
     current = draft_fixture()
+    current["required_priority_topic_ids"] = ["topic-a"]
+    current["priority_omissions"] = ["topic-a"]
     current["topics"][0]["sources"].append(source("new", publisher_key="second.ai"))
     result = revision_draft(published, current)
     ids = [row["topic_id"] for group in ("topics", "candidates", "attention") for row in result[group]]
     assert len(ids) == len(set(ids))
     assert {s["source_id"] for s in result["topics"][0]["sources"]} == {"real", "new"}
     assert result["attention"][0]["sources"][0]["source_id"] == "old-c"
+    assert "required_priority_topic_ids" not in result
+    assert "priority_omissions" not in result
 
 
 def test_append_editor_event_uses_supplied_clock():

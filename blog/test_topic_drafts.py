@@ -214,6 +214,42 @@ def test_required_omissions_are_computed_from_normalized_final_topics():
     assert empty["priority_omissions"] == [clusters[0]["topic_id"]]
 
 
+def test_editor_cluster_index_requires_a_real_json_integer():
+    clusters = build_clusters(
+        [item("Only", "https://only.test/release", "Only")],
+        [{"member_indices": [1]}],
+    )
+    for invalid in (True, 1.5, float("nan"), {"index": 1}, "1", None):
+        draft = build_daily_draft(
+            clusters,
+            {"topics": [{**editor_topic(1, "Only"), "cluster_index": invalid}]},
+            draft_date="2026-08-08", generated_at="2026-08-08 08:35",
+            window_hours=48, required_cluster_indices=[1],
+        )
+        assert draft["topics"] == [], invalid
+        assert draft["priority_omissions"] == [clusters[0]["topic_id"]]
+
+
+def test_required_topic_in_fourth_valid_editor_row_is_still_selected_first():
+    rows = [
+        item(f"Topic {index}", f"https://topic{index}.test/release", f"Topic {index}")
+        for index in range(1, 5)
+    ]
+    clusters = build_clusters(rows, [
+        {"member_indices": [index]} for index in range(1, 5)
+    ])
+    draft = build_daily_draft(
+        clusters,
+        {"topics": [editor_topic(index, f"Topic {index}") for index in range(1, 5)]},
+        draft_date="2026-08-08", generated_at="2026-08-08 08:35",
+        window_hours=48, required_cluster_indices=[4],
+    )
+    assert [topic["title"] for topic in draft["topics"]] == [
+        "Topic 4", "Topic 1", "Topic 2",
+    ]
+    assert "priority_omissions" not in draft
+
+
 def test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster():
     rows = [
         item(
@@ -445,6 +481,8 @@ if __name__ == "__main__":
     test_duplicate_model_cluster_selection_is_ignored_and_reranked()
     test_required_topics_are_normalized_then_ordered_and_bool_index_is_rejected()
     test_required_omissions_are_computed_from_normalized_final_topics()
+    test_editor_cluster_index_requires_a_real_json_integer()
+    test_required_topic_in_fourth_valid_editor_row_is_still_selected_first()
     test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster()
     test_attention_split_is_disjoint_and_uses_supported_statuses()
     test_main_line_is_cleaned_truncated_and_defaults_empty()

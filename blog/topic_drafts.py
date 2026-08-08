@@ -281,12 +281,9 @@ def _base_topic(cluster):
 def normalize_editor_topic(raw, clusters, rank):
     if not isinstance(raw, dict):
         return None
-    if isinstance(raw.get("cluster_index"), bool):
+    if type(raw.get("cluster_index")) is not int:
         return None
-    try:
-        cluster_index = int(raw.get("cluster_index"))
-    except (TypeError, ValueError):
-        return None
+    cluster_index = raw["cluster_index"]
     if not 1 <= cluster_index <= len(clusters or []):
         return None
     cluster = clusters[cluster_index - 1]
