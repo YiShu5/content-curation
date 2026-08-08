@@ -82,6 +82,26 @@ MODEL_INNER_WORKINGS_TERMS = (
     "隐藏目标", "潜意识", "私下察觉",
     "评估感知", "虚假数据", "思考但不说",
 )
+DECISION_CAPABILITY_TERMS = (
+    "model", "模型", "api", "multimodal", "多模态",
+    "video generation", "视频生成", "image generation", "图像生成",
+    "speech generation", "语音生成", "voice generation", "音频生成",
+    "text-to-video", "文生视频", "llm", "diffusion",
+)
+DECISION_FORMAL_LAUNCH_TERMS = (
+    "正式发布", "正式上线", "正式开放", "正式推出", "正式开源",
+    "正式 launch", "正式 release", "general availability",
+    "generally available", "公开可用", "全面开放", "现已向开发者开放",
+    "open-sourced", "open sourced",
+)
+DECISION_EXCLUSION_TERMS = (
+    "传闻", "爆料", "泄漏", "流出", "即将发布", "即将上线", "预告",
+    "延期", "延后", "推迟", "跑分", "基准测试", "小更新", "版本更新",
+    "优化更新", "内测", "公测", "测试版", "测试开放", "接入", "集成", "支持",
+    "rumor", "rumour", "rumored", "leak", "leaked", "benchmark",
+    "delayed", "postponed", "coming soon", "preview", "beta", "alpha",
+    "minor update", "integration", "integrates", "integrated", "supports",
+)
 BUZZ_SOURCES = (
     "x：", "x:", "hacker news", "reddit", "v2ex", "微博", "即刻",
     "公众号", "techmeme", "product hunt",
@@ -495,7 +515,23 @@ def _priority_signal_kind(item):
     return None
 
 
+def _decision_priority_kind(item):
+    """保守识别已经发生的重大模型或关键能力正式发布。"""
+    text = _item_text(item)
+    if (not any(term in text for term in DECISION_CAPABILITY_TERMS)
+            or not any(term in text for term in DECISION_FORMAL_LAUNCH_TERMS)
+            or any(term in text for term in DECISION_EXCLUSION_TERMS)):
+        return None
+    return {
+        "kind": "major_model_release",
+        "label": "重大模型/API 正式发布",
+        "reason": "已正式发布或开放的模型/API 能力，会直接影响近期产品路线与接入决策。",
+    }
+
+
 def _priority_rank(item):
+    if _decision_priority_kind(item):
+        return 2
     return 1 if _priority_signal_kind(item) else 0
 
 
@@ -678,8 +714,23 @@ def _cluster_lines(clusters):
             f"{source.get('canonical_url') or source.get('url') or ''}"
             for source in (cluster.get("sources") or [])
         )
+        try:
+            score = int(primary.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0
+        priority = _decision_priority_kind(primary) or _priority_signal_kind(primary)
+        priority_label = "普通"
+        priority_reason = "未命中 P0 或既有编辑优先级规则。"
+        if priority:
+            prefix = "P0 " if priority.get("kind") == "major_model_release" else ""
+            priority_label = prefix + (priority.get("label") or "编辑优先")
+            priority_reason = priority.get("reason") or priority_reason
         lines.append(
             f"{index}. {primary.get('title') or ''}\n"
+            f"内部讨论度：{score}\n"
+            f"独立来源数：{len(cluster.get('sources') or [])}\n"
+            f"决策优先级：{priority_label}\n"
+            f"优先原因：{priority_reason}\n"
             f"事件信源：\n{sources}\n"
             f"原文摘录：{(original.get('text') or '')[:3500]}"
         )
