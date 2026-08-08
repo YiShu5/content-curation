@@ -93,6 +93,55 @@ def test_main_line_enters_prompt_and_absence_is_explicit():
     assert "本期无主线，跳过主线检查" in captured["prompt"]
 
 
+def test_attention_is_labeled_separately_in_review_prompt():
+    captured = {}
+
+    def chat(prompt):
+        captured["prompt"] = prompt
+        return {"verdict": "pass", "notes": []}
+
+    issue = issue_fixture()
+    issue["attention"] = [{
+        "title": "Seedance 2.5 API 正式上线",
+        "what_happened": "火山引擎已开放 API 调用。",
+    }]
+    run_review(issue, [], [], chat=chat)
+
+    prompt = captured["prompt"]
+    assert "【本期简报主题（正式入选）】" in prompt
+    assert "【候选关注（未进入正式主题）】" in prompt
+    assert "Seedance 2.5 API 正式上线｜火山引擎已开放 API 调用。" in prompt
+    assert "不得表述为未被发现或完全遗漏" in prompt
+
+
+def test_malformed_attention_renders_empty_section_without_crashing():
+    for malformed in (
+        None,
+        "not-a-list",
+        {"title": "不应进入提示词"},
+        42,
+        [None, "bad-row", 42, {}],
+    ):
+        captured = {}
+        issue = issue_fixture()
+        issue["attention"] = malformed
+
+        def chat(prompt):
+            captured["prompt"] = prompt
+            return {"verdict": "pass", "notes": []}
+
+        line = run_review(
+            issue,
+            [],
+            [],
+            chat=chat,
+        )
+
+        assert line.startswith("✅ 终审通过")
+        assert "【候选关注（未进入正式主题）】\n（空）" in captured["prompt"]
+        assert "不应进入提示词" not in captured["prompt"]
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:
