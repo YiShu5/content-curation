@@ -41,6 +41,27 @@ def test_formal_seedance_api_launch_is_p0_and_outranks_model_research():
     print("✓ Seedance API 正式上线是高于模型研究的 P0")
 
 
+def test_conservative_english_model_release_vocabulary_accepts_true_positives():
+    releases = [
+        {
+            "title": "Claude Opus 5 is now generally available",
+            "summary": "Anthropic makes Claude Opus 5 available to customers.",
+            "source": "Anthropic",
+            "url": "https://www.anthropic.com/news/claude-opus-5",
+        },
+        {
+            "title": "Sora 3 ships today",
+            "summary": "OpenAI's video generation model ships to users today.",
+            "source": "OpenAI",
+            "url": "https://openai.com/index/sora-3/",
+        },
+    ]
+
+    for release in releases:
+        assert ts._decision_priority_kind(release), release["title"]
+    print("✓ 英文正式模型发布会命中 P0")
+
+
 def test_p0_rejects_lookalike_non_releases():
     cases = {
         "rumor": _seedance_launch(title="传闻：Seedance 2.5 API 即将上线"),
@@ -54,11 +75,27 @@ def test_p0_rejects_lookalike_non_releases():
         ),
         "minor update": _seedance_launch(title="Seedance 2.5 API 小更新"),
         "beta": _seedance_launch(title="Seedance 2.5 API beta 开放测试"),
+        "api alone": {
+            "title": "Stripe API 正式上线",
+            "summary": "Stripe announces general availability for its payments API.",
+            "source": "Stripe",
+            "url": "https://stripe.com/news/api-launch",
+        },
+        "english third-party support": {
+            "title": "Runway makes support for Seedance model API generally available",
+            "summary": "Runway makes its support for the Seedance model API available.",
+            "source": "Runway",
+            "url": "https://runwayml.com/news/seedance-support",
+        },
+        "negated launch": _seedance_launch(
+            title="Seedance 2.5 model 正式发布 — correction: it did NOT launch",
+            summary="The earlier launch claim was incorrect.",
+        ),
     }
 
     for name, item in cases.items():
         assert ts._decision_priority_kind(item) is None, name
-    print("✓ 传闻、泄漏、跑分、延期、接入、小更新和 beta 均不误判 P0")
+    print("✓ 传闻、泄漏、跑分、延期、接入、小更新、beta、非 AI API、支持与否定发布均不误判 P0")
 
 
 def test_cluster_prompt_contains_editorial_decision_evidence():
@@ -78,8 +115,20 @@ def test_cluster_prompt_contains_editorial_decision_evidence():
     print("✓ 主编输入含讨论度、独立来源数与 P0 原因")
 
 
+def test_cluster_score_display_rejects_non_numeric_internal_values():
+    for value in (float("nan"), True, {"score": 96}):
+        lines = ts._cluster_lines([{
+            "primary_item": _seedance_launch(score=value),
+            "sources": [],
+        }])
+        assert "内部讨论度：0" in lines, (value, lines)
+    print("✓ NaN、布尔与对象 score 不会崩溃或伪装成讨论度")
+
+
 if __name__ == "__main__":
     test_formal_seedance_api_launch_is_p0_and_outranks_model_research()
+    test_conservative_english_model_release_vocabulary_accepts_true_positives()
     test_p0_rejects_lookalike_non_releases()
     test_cluster_prompt_contains_editorial_decision_evidence()
+    test_cluster_score_display_rejects_non_numeric_internal_values()
     print("✓ decision-priority 全部通过")

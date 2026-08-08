@@ -83,16 +83,16 @@ MODEL_INNER_WORKINGS_TERMS = (
     "评估感知", "虚假数据", "思考但不说",
 )
 DECISION_CAPABILITY_TERMS = (
-    "model", "模型", "api", "multimodal", "多模态",
+    "model", "模型", "multimodal", "多模态",
     "video generation", "视频生成", "image generation", "图像生成",
     "speech generation", "语音生成", "voice generation", "音频生成",
-    "text-to-video", "文生视频", "llm", "diffusion",
+    "text-to-video", "文生视频", "llm", "diffusion", "claude opus", "sora",
 )
 DECISION_FORMAL_LAUNCH_TERMS = (
     "正式发布", "正式上线", "正式开放", "正式推出", "正式开源",
     "正式 launch", "正式 release", "general availability",
     "generally available", "公开可用", "全面开放", "现已向开发者开放",
-    "open-sourced", "open sourced",
+    "open-sourced", "open sourced", "ships today",
 )
 DECISION_EXCLUSION_TERMS = (
     "传闻", "爆料", "泄漏", "流出", "即将发布", "即将上线", "预告",
@@ -100,7 +100,12 @@ DECISION_EXCLUSION_TERMS = (
     "优化更新", "内测", "公测", "测试版", "测试开放", "接入", "集成", "支持",
     "rumor", "rumour", "rumored", "leak", "leaked", "benchmark",
     "delayed", "postponed", "coming soon", "preview", "beta", "alpha",
-    "minor update", "integration", "integrates", "integrated", "supports",
+    "minor update", "integration", "integrates", "integrated", "support",
+)
+DECISION_NEGATED_LAUNCH_RE = re.compile(
+    r"\b(?:did\s+not|didn't|not|never)\s+(?:formally\s+)?"
+    r"(?:launch(?:ed|es)?|release(?:d|s)?|ship(?:ped|s)?)\b",
+    re.IGNORECASE,
 )
 BUZZ_SOURCES = (
     "x：", "x:", "hacker news", "reddit", "v2ex", "微博", "即刻",
@@ -499,6 +504,19 @@ def _item_text(item):
     )).lower()
 
 
+def _internal_discussion_score(value):
+    """把不可信的 provider score 降为零，避免提示词伪造讨论度。"""
+    if isinstance(value, bool):
+        return 0
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not 0 <= score < float("inf"):
+        return 0
+    return int(score)
+
+
 def _priority_signal_kind(item):
     """识别必须优先进入行业趋势的一手模型机制研究。"""
     text = _item_text(item)
@@ -520,7 +538,8 @@ def _decision_priority_kind(item):
     text = _item_text(item)
     if (not any(term in text for term in DECISION_CAPABILITY_TERMS)
             or not any(term in text for term in DECISION_FORMAL_LAUNCH_TERMS)
-            or any(term in text for term in DECISION_EXCLUSION_TERMS)):
+            or any(term in text for term in DECISION_EXCLUSION_TERMS)
+            or DECISION_NEGATED_LAUNCH_RE.search(text)):
         return None
     return {
         "kind": "major_model_release",
@@ -714,10 +733,7 @@ def _cluster_lines(clusters):
             f"{source.get('canonical_url') or source.get('url') or ''}"
             for source in (cluster.get("sources") or [])
         )
-        try:
-            score = int(primary.get("score") or 0)
-        except (TypeError, ValueError):
-            score = 0
+        score = _internal_discussion_score(primary.get("score"))
         priority = _decision_priority_kind(primary) or _priority_signal_kind(primary)
         priority_label = "普通"
         priority_reason = "未命中 P0 或既有编辑优先级规则。"
