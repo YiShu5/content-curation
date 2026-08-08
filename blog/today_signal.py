@@ -108,6 +108,9 @@ DECISION_NEGATED_LAUNCH_RE = re.compile(
     r"(?:launch(?:ed|es)?|release(?:d|s)?|ship(?:ped|s)?)\b",
     re.IGNORECASE,
 )
+DECISION_NEGATED_CHINESE_LAUNCH_RE = re.compile(
+    r"(?:尚未|并未|没有|不是|未)(?:正式)?(?:发布|上线|开放|推出|开源)"
+)
 BUZZ_SOURCES = (
     "x：", "x:", "hacker news", "reddit", "v2ex", "微博", "即刻",
     "公众号", "techmeme", "product hunt",
@@ -540,7 +543,8 @@ def _decision_priority_kind(item):
     if (not any(term in text for term in DECISION_CAPABILITY_TERMS)
             or not any(term in text for term in DECISION_FORMAL_LAUNCH_TERMS)
             or any(term in text for term in DECISION_EXCLUSION_TERMS)
-            or DECISION_NEGATED_LAUNCH_RE.search(text)):
+            or DECISION_NEGATED_LAUNCH_RE.search(text)
+            or DECISION_NEGATED_CHINESE_LAUNCH_RE.search(text)):
         return None
     return {
         "kind": "major_model_release",

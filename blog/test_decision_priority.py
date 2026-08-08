@@ -100,6 +100,12 @@ def test_p0_rejects_lookalike_non_releases():
         "chinese not yet released": _seedance_launch(
             title="Seedance 2.5 模型尚未发布",
         ),
+        "chinese not yet formally released": _seedance_launch(
+            title="Seedance 2.5 模型尚未正式发布",
+        ),
+        "chinese not formally released": _seedance_launch(
+            title="Seedance 2.5 模型未正式发布",
+        ),
     }
 
     for name, item in cases.items():
