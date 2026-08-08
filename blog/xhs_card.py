@@ -6,12 +6,23 @@
 
 依赖 Chrome：本机有；VPS 需 apt 装 chromium 并配 CHROME 环境变量（见 text_card.CHROME）。
 """
+import hashlib
 import html
+import json
 
 import text_card
 import today_signal
 
 XHS_W, XHS_H = 1242, 1656   # 小红书标准 3:4 竖版
+
+COGNITION_LABEL_RULES = (
+    ("AI 安全治理", ("安全", "风险", "治理", "攻击", "评估")),
+    ("智能体自主性", ("智能体", "agent", "自主", "代理")),
+    ("技术与社会信任", ("信任", "透明", "问责", "社会")),
+    ("AI 商业化", ("商业化", "收入", "定价", "客户", "市场")),
+    ("组织与工作", ("组织", "团队", "工作", "招聘", "岗位")),
+    ("个人成长与认知", ("成长", "认知", "学习", "决策")),
+)
 
 
 def _soft_clip(text, limit):
@@ -248,6 +259,151 @@ def render_issue_cards(issue, out_dir):
         ok, err = text_card._render_html_to_png(_topic_html(topic, issue), card, (XHS_W, XHS_H))
         results.append((card.name, ok, err))
     return results
+
+
+def cognitive_asset_labels(topic):
+    """从已发布字段确定性匹配长期主题；无可靠命中时仅回退已有分类。"""
+    topic = topic if isinstance(topic, dict) else {}
+    haystack = " ".join(
+        str(topic.get(key) or "")
+        for key in ("category", "title", "what_happened", "why_ranked", "missing_angle")
+    ).lower()
+    labels = [
+        label
+        for label, words in COGNITION_LABEL_RULES
+        if any(word.lower() in haystack for word in words)
+    ]
+    if labels:
+        return labels[:3]
+    category = str(topic.get("category") or "").strip()
+    return [category] if category else []
+
+
+def _cognition_payload(issue):
+    """把一期简报收敛成剪报所需的稳定展示字段，不修改源快照。"""
+    issue = issue if isinstance(issue, dict) else {}
+    topics = issue.get("topics") or []
+    topic = topics[0] if topics and isinstance(topics[0], dict) else {}
+    main_line = str(issue.get("main_line") or "").strip()
+    what = str(topic.get("what_happened") or "").strip()
+    why = str(topic.get("why_ranked") or "").strip()
+    missing = str(topic.get("missing_angle") or "").strip()
+    judgment = _soft_clip(why or main_line or what, 54)
+    punctuation = judgment[-1] if judgment[-1:] in "。！？!?" else "。"
+    if judgment[-1:] in "。！？!?":
+        judgment = judgment[:-1]
+    return {
+        "date": str(issue.get("issue_date") or "").strip(),
+        "judgment": judgment,
+        "punctuation": punctuation,
+        "source_title": _soft_clip(topic.get("title"), 42),
+        "what": _soft_clip(what or judgment, 48),
+        "why": _soft_clip(why or main_line or judgment, 46),
+        "observe": _soft_clip(
+            missing or main_line or "继续观察这一变化是否真正进入产品与行业实践。",
+            46,
+        ),
+        "labels": cognitive_asset_labels(topic),
+    }
+
+
+def cognition_card_digest(issue):
+    """内容修订即换缓存键；只由剪报可见字段决定。"""
+    raw = json.dumps(
+        _cognition_payload(issue),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _cognition_html(issue, illustration_url):
+    """个人认知剪报：用户是主语，品牌只做可信背书。"""
+    payload = _cognition_payload(issue)
+    date = html.escape(payload["date"].replace("-", "."))
+    judgment = html.escape(payload["judgment"])
+    punctuation = html.escape(payload["punctuation"])
+    source_title = html.escape(payload["source_title"])
+    what = html.escape(payload["what"])
+    why = html.escape(payload["why"])
+    observe = html.escape(payload["observe"])
+    illustration = html.escape(str(illustration_url or ""), quote=True)
+    labels = "".join(f"<span>{html.escape(label)}</span>" for label in payload["labels"])
+    source_html = f'<div class="source">来自《{source_title}》</div>' if source_title else ""
+    archive_html = (
+        f'<div class="archive"><b>认知归档</b><div>{labels}</div></div>'
+        if labels else ""
+    )
+    length = len(payload["judgment"])
+    judgment_size = 78 if length <= 24 else (68 if length <= 36 else 58)
+    return f"""<!doctype html><meta charset=utf-8><style>
+html,body{{margin:0;background:#f7f3ed}}
+.stage{{width:{XHS_W}px;height:{XHS_H}px;box-sizing:border-box;overflow:hidden;position:relative;
+  padding:82px 92px 72px;background:#f7f3ed;color:#181a1d;
+  font-family:"Noto Serif SC","Songti SC","PingFang SC",serif}}
+.crop{{position:absolute;width:28px;height:28px;border-color:#b6afa5;opacity:.7}}
+.crop.tl{{left:52px;top:52px;border-left:1px solid;border-top:1px solid}}
+.crop.tr{{right:52px;top:52px;border-right:1px solid;border-top:1px solid}}
+.crop.bl{{left:52px;bottom:52px;border-left:1px solid;border-bottom:1px solid}}
+.crop.br{{right:52px;bottom:52px;border-right:1px solid;border-bottom:1px solid}}
+.mast{{display:flex;align-items:baseline;padding-bottom:24px;border-bottom:1px solid #8e887f}}
+.brand{{font-size:38px;font-weight:900;letter-spacing:.02em}}
+.brand small{{font-size:25px;font-weight:600;color:#55534f;margin-left:16px;letter-spacing:.08em}}
+.date{{margin-left:auto;font:600 25px "PingFang SC",sans-serif;color:#377fac;letter-spacing:.08em}}
+.lead{{margin-top:72px}}
+.eyebrow{{font-size:34px;font-weight:700;letter-spacing:.02em;margin-bottom:26px}}
+.judgment{{font-size:{judgment_size}px;font-weight:900;line-height:1.32;letter-spacing:-.04em;
+  max-width:1010px;text-wrap:balance}}
+.accent-mark{{color:#b85f42}}
+.source{{margin-top:26px;font:600 24px/1.5 "PingFang SC",sans-serif;color:#587692}}
+.body{{display:grid;grid-template-columns:1.04fr .96fr;gap:44px;margin-top:64px;align-items:center}}
+.reasoning{{position:relative;padding-left:78px}}
+.reasoning::before{{content:"";position:absolute;left:25px;top:25px;bottom:34px;width:1px;background:#377fac}}
+.step{{position:relative;margin-bottom:34px;min-height:92px}}
+.step:last-child{{margin-bottom:0}}
+.num{{position:absolute;left:-78px;top:0;width:50px;height:50px;border-radius:50%;display:grid;
+  place-items:center;background:#23699a;color:#fff;font:700 24px "PingFang SC",sans-serif}}
+.step h2{{margin:0 0 10px;font-size:27px;line-height:1.4;color:#23699a}}
+.step p{{margin:0;font-size:25px;line-height:1.65;color:#373632}}
+.art{{width:100%;height:430px;object-fit:contain;mix-blend-mode:multiply}}
+.archive{{margin-top:56px;padding:26px 0;border-top:1px dashed #c9c0b5;border-bottom:1px solid #8e887f;
+  display:flex;align-items:center;gap:28px}}
+.archive b{{flex:none;color:#b85f42;font-size:27px}}
+.archive>div{{display:flex;flex-wrap:wrap;gap:10px 24px}}
+.archive span{{font:600 23px "PingFang SC",sans-serif;color:#377fac}}
+.foot{{display:flex;justify-content:space-between;align-items:flex-end;gap:36px;margin-top:28px;
+  font:500 20px/1.55 "PingFang SC",sans-serif;color:#55534f}}
+.foot span:last-child{{max-width:430px;text-align:right;color:#353431}}
+</style>
+<div class="stage">
+  <i class="crop tl"></i><i class="crop tr"></i><i class="crop bl"></i><i class="crop br"></i>
+  <header class="mast"><div class="brand">降噪<small>· 今日认知剪报</small></div><div class="date">{date}</div></header>
+  <main>
+    <section class="lead"><div class="eyebrow">我今天带走的判断是：</div>
+      <div class="judgment">{judgment}<span class="accent-mark">{punctuation}</span></div>{source_html}</section>
+    <section class="body">
+      <div class="reasoning">
+        <article class="step"><span class="num">1</span><h2>发生了什么</h2><p>{what}</p></article>
+        <article class="step"><span class="num">2</span><h2>为什么重要</h2><p>{why}</p></article>
+        <article class="step"><span class="num">3</span><h2>接下来观察什么</h2><p>{observe}</p></article>
+      </div>
+      <img class="art" src="{illustration}" alt="">
+    </section>
+    {archive_html}
+  </main>
+  <footer class="foot"><span>这条判断来自今天的《降噪》 · yishuc.top</span>
+    <span>把它留给未来的自己，也递给需要的人。</span></footer>
+</div>"""
+
+
+def render_cognition_card(issue, out_png, illustration_url):
+    """渲染单张 3:4 认知剪报。"""
+    return text_card._render_html_to_png(
+        _cognition_html(issue, illustration_url),
+        out_png,
+        (XHS_W, XHS_H),
+    )
 
 
 _CAPTION_PROMPT = """你是「降噪 NoiseFilter」的小红书运营。读者是关注 AI、但没时间刷热点的人——

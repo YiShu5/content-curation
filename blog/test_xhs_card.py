@@ -173,6 +173,67 @@ def test_build_caption_returns_none_on_failure_or_empty():
     assert xhs_card.build_caption(issue_fixture(), chat=lambda p: {"title": "", "body": ""}) is None
 
 
+def test_cognition_card_escapes_fields_and_uses_safe_fallbacks():
+    issue = issue_fixture(main_line="主线<观察>")
+    issue["topics"][0]["title"] = "来源<危险&字符>"
+    issue["topics"][0]["why_ranked"] = "模型越强，发布治理越重要。"
+    html = xhs_card._cognition_html(issue, "file:///safe/illustration.png")
+    assert "我今天带走的判断是" in html
+    assert '模型越强，发布治理越重要<span class="accent-mark">。</span>' in html
+    assert "模型越强，发布治理越重要。。" not in html
+    assert "来源&lt;危险&amp;字符&gt;" in html
+    assert "来源<危险&字符>" not in html
+    assert "发生了什么" in html
+    assert "为什么重要" in html
+    assert "接下来观察什么" in html
+    assert "认知归档" in html
+    assert 'src="file:///safe/illustration.png"' in html
+    assert f"width:{xhs_card.XHS_W}px" in html
+    assert f"height:{xhs_card.XHS_H}px" in html
+
+
+def test_cognition_labels_are_deterministic_and_never_padded():
+    labels = xhs_card.cognitive_asset_labels({
+        "category": "AI 前沿",
+        "title": "智能体自主攻击触发模型发布治理",
+        "what_happened": "安全评估与社会信任成为发布条件。",
+        "why_ranked": "治理先于发布。",
+    })
+    assert labels == ["AI 安全治理", "智能体自主性", "技术与社会信任"]
+    assert xhs_card.cognitive_asset_labels({"category": "模型发布"}) == ["模型发布"]
+    assert xhs_card.cognitive_asset_labels({}) == []
+
+
+def test_cognition_digest_changes_with_published_content():
+    before = issue_fixture()
+    after = issue_fixture()
+    after["topics"][0]["why_ranked"] = "修订后的判断。"
+    assert xhs_card.cognition_card_digest(before) != xhs_card.cognition_card_digest(after)
+
+
+def test_render_cognition_card_uses_existing_png_pipeline():
+    calls = []
+
+    def fake_render(html_str, out_png, size):
+        calls.append((html_str, Path(out_png), size))
+        Path(out_png).write_bytes(b"PNG")
+        return True, ""
+
+    original = text_card._render_html_to_png
+    text_card._render_html_to_png = fake_render
+    try:
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "card.png"
+            ok, error = xhs_card.render_cognition_card(
+                issue_fixture(), output, "file:///safe/illustration.png"
+            )
+    finally:
+        text_card._render_html_to_png = original
+    assert ok is True and error == ""
+    assert calls[0][1] == output
+    assert calls[0][2] == (xhs_card.XHS_W, xhs_card.XHS_H)
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:
