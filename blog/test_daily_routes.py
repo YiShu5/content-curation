@@ -84,7 +84,10 @@ def corrupt_current_issue(store, issue_date):
 def issue_client(now="2026-07-11T09:00:00-07:00"):
     old_config = {
         key: app.config.get(key)
-        for key in ("DAILY_ISSUES_DIR", "PUBLIC_BASE_URL", "BLOG_TIMEZONE", "TESTING")
+        for key in (
+            "DAILY_ISSUES_DIR", "PUBLIC_BASE_URL", "BLOG_TIMEZONE", "TESTING",
+            "COGNITION_CARD_DIR",
+        )
     }
     original_signal_cache = today_signal.SIGNAL_CACHE
     with TemporaryDirectory() as tmp:
@@ -95,6 +98,7 @@ def issue_client(now="2026-07-11T09:00:00-07:00"):
                 PUBLIC_BASE_URL="https://noise.example",
                 BLOG_TIMEZONE="America/Los_Angeles",
                 TESTING=True,
+                COGNITION_CARD_DIR=str(root / "cognition-cards"),
             )
             today_signal.SIGNAL_CACHE = root / "today-signal.json"
             store = DailyIssueStore(Path(app.config["DAILY_ISSUES_DIR"]), app.config["BLOG_TIMEZONE"])
@@ -169,10 +173,10 @@ def test_archive_is_descending_and_unknown_date_is_404():
 
 
 def test_no_published_issue_keeps_library_entry_available():
-    # 2026-07 起首页只做简报，深度库移至 /library——未发布时入口链接仍在
+    # 未发布时降级为安静的编辑中状态，深度库入口仍在。
     with issue_client() as (client, _store, _):
         html = client.get("/").get_data(as_text=True)
-    assert "还没有发布第一期" in html
+    assert "今天的判断还在编辑中" in html
     assert 'id="deep-library"' not in html
     assert "/library" in html
 
@@ -186,8 +190,8 @@ def test_old_latest_is_labeled_and_published_snapshot_does_not_drift():
             encoding="utf-8",
         )
         second = client.get("/").get_data(as_text=True)
-    assert "最新一期 · 2026.07.11" in second
-    assert "这一天，哪些讨论值得知道？" in second
+    assert "2026.07.11" in second
+    assert "今日认知" in second
     assert "稳定主题" in first and "稳定主题" in second
     assert "不应该上首页的新主题" not in second
 
@@ -212,7 +216,7 @@ def test_unrecoverable_dated_issue_is_friendly_503_not_404():
     assert "DailyIssueCorrupt" not in html
 
 
-def test_main_line_and_editor_note_render_on_home_and_dated_pages():
+def test_home_reuses_main_line_as_observation_and_keeps_full_note_on_dated_page():
     with issue_client() as (client, store, _):
         store.publish(
             "2026-07-11",
@@ -224,10 +228,11 @@ def test_main_line_and_editor_note_render_on_home_and_dated_pages():
         )
         home = client.get("/").get_data(as_text=True)
         dated = client.get("/daily/2026-07-11").get_data(as_text=True)
-    assert "今日主线" in home and "都在围绕算力展开" in home
-    assert "不是热搜榜" not in home  # 主线替换固定副标题，不叠加
-    assert "主编手记" in home and "一段人工手记。" in home
+    assert "接下来继续观察" in home and "都在围绕算力展开" in home
+    assert "今日主线" not in home  # 首页只留一条判断，不再叠加信息层
+    assert "主编手记" not in home and "一段人工手记。" not in home
     assert "当日主线" in dated and "都在围绕算力展开" in dated
+    assert "主编手记" in dated and "一段人工手记。" in dated
 
 
 def test_only_corrupt_first_issue_is_not_misreported_as_never_published():
@@ -238,6 +243,73 @@ def test_only_corrupt_first_issue_is_not_misreported_as_never_published():
     assert "最新一期暂时无法读取" in html
     assert "还没有发布第一期" not in html
     assert "/library" in html  # 简报读不出时深度库入口仍可达
+
+
+def test_cognition_card_route_serves_published_issue_with_etag_and_cache():
+    calls = []
+
+    def fake_render(issue, out_png, illustration_url):
+        calls.append((issue["issue_date"], illustration_url))
+        Path(out_png).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\n")
+        return True, ""
+
+    with issue_client() as (client, store, _):
+        publish_fixture(store, "2026-07-11", "可分享主题")
+        with patch("xhs_card.render_cognition_card", side_effect=fake_render):
+            first = client.get("/daily/2026-07-11/cognition-card.png")
+            second = client.get("/daily/2026-07-11/cognition-card.png")
+    assert first.status_code == 200
+    assert first.mimetype == "image/png"
+    assert first.headers.get("ETag")
+    assert second.status_code == 200
+    assert len(calls) == 1
+    assert calls[0][1].startswith("file://")
+
+
+def test_cognition_card_etag_changes_after_published_revision():
+    def fake_render(issue, out_png, illustration_url):
+        Path(out_png).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_png).write_bytes(
+            b"\x89PNG\r\n\x1a\n" + str(issue["revision"]).encode()
+        )
+        return True, ""
+
+    with issue_client() as (client, store, _):
+        first_issue = publish_fixture(store, "2026-07-11", "修订前")
+        with patch("xhs_card.render_cognition_card", side_effect=fake_render):
+            before = client.get("/daily/2026-07-11/cognition-card.png")
+            store.revise(
+                "2026-07-11",
+                [topic("修订后")],
+                [attention()],
+                expected_revision=first_issue["revision"],
+                now=datetime.fromisoformat("2026-07-11T10:00:00-07:00"),
+            )
+            after = client.get("/daily/2026-07-11/cognition-card.png")
+    assert before.status_code == 200 and after.status_code == 200
+    assert before.headers["ETag"] != after.headers["ETag"]
+
+
+def test_cognition_card_route_returns_safe_404_and_503_states():
+    with issue_client() as (client, store, _):
+        invalid = client.get("/daily/2026-02-30/cognition-card.png")
+        absent = client.get("/daily/2026-07-10/cognition-card.png")
+        publish_fixture(store, "2026-07-11", "渲染失败主题")
+        with patch("xhs_card.render_cognition_card", return_value=(False, "Chrome 缺失")):
+            failed = client.get("/daily/2026-07-11/cognition-card.png")
+    assert invalid.status_code == 404
+    assert absent.status_code == 404
+    assert failed.status_code == 503
+    assert "Chrome 缺失" not in failed.get_data(as_text=True)
+
+
+def test_home_uses_dated_cognition_card_as_social_image():
+    with issue_client() as (client, store, _):
+        publish_fixture(store, "2026-07-11", "可分享主题")
+        html = client.get("/").get_data(as_text=True)
+    expected = "https://noise.example/daily/2026-07-11/cognition-card.png"
+    assert f'<meta property="og:image" content="{expected}">' in html
 
 
 if __name__ == "__main__":

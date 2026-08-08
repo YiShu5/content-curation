@@ -97,6 +97,10 @@ import daily_editor
 
 app = Flask(__name__)
 app.config.from_object(Config)
+app.config.setdefault(
+    "COGNITION_CARD_DIR",
+    str(Path(app.root_path) / "data" / "cognition-cards"),
+)
 if app.config["BLOG_ADMIN_PASSWORD"] and app.config["SECRET_KEY"] == "content-curation-blog-2026":
     raise RuntimeError("set a private SECRET_KEY before enabling admin login")
 app.jinja_env.filters['markdown'] = _render_markdown
@@ -244,6 +248,10 @@ def _issue_view(issue, *, is_home, daily_error=""):
     admin_action = "publish" if is_home and issue_date != today else ("revise" if issue else "publish")
     admin_target_date = issue_date if admin_action == "revise" else today
     public_base = str(app.config.get("PUBLIC_BASE_URL") or request.url_root).rstrip("/")
+    cognition_path = (
+        url_for("cognition_card", issue_date=issue_date) if issue_date else ""
+    )
+    cognition_public = f"{public_base}{cognition_path}" if cognition_path else ""
     draft_available = True
     draft_message = ""
     if admin:
@@ -265,7 +273,8 @@ def _issue_view(issue, *, is_home, daily_error=""):
         "is_home": is_home,
         "is_current_day": issue_date == today,
         "canonical_url": canonical,
-        "og_image_url": f"{public_base}/static/og-daily.png",
+        "cognition_card_url": cognition_public,
+        "og_image_url": cognition_public or f"{public_base}/static/og-daily.png",
         "share_text": format_share_text(issue, canonical) if issue else "",
         "is_admin": admin,
         "admin_action": admin_action,
@@ -496,6 +505,47 @@ def daily_issue(issue_date):
     if not issue:
         abort(404)
     return render_template("daily.html", **_issue_view(issue, is_home=False))
+
+
+@app.get("/daily/<issue_date>/cognition-card.png")
+def cognition_card(issue_date):
+    """公开只读认知剪报；内容修订后自动换缓存键与 ETag。"""
+    try:
+        validate_issue_date(issue_date)
+    except (ValueError, DailyIssueValidationError):
+        abort(404)
+    try:
+        issue = _issue_store().get(issue_date)
+    except DailyIssueCorrupt:
+        app.logger.exception("cognition card source issue is corrupt")
+        abort(503, description="剪报暂时无法生成")
+    if not issue:
+        abort(404)
+
+    import xhs_card
+    digest = xhs_card.cognition_card_digest(issue)
+    output_dir = Path(app.config["COGNITION_CARD_DIR"])
+    output = output_dir / f"{issue_date}-{digest}.png"
+    if not output.exists():
+        output_dir.mkdir(parents=True, exist_ok=True)
+        illustration = Path(app.static_folder) / "img" / "cognition-lock-path-sprout.png"
+        if not illustration.is_file():
+            app.logger.error("cognition card illustration is missing")
+            abort(503, description="剪报暂时无法生成")
+        ok, error = xhs_card.render_cognition_card(
+            issue,
+            output,
+            illustration.resolve().as_uri(),
+        )
+        if not ok:
+            app.logger.error("cognition card render failed: %s", error)
+            abort(503, description="剪报暂时无法生成")
+    return send_file(
+        output,
+        mimetype="image/png",
+        etag=digest,
+        max_age=86400,
+    )
 
 
 # 问句型查询的标志词（命中则走「AI 综合回答」，否则纯列卡片）
