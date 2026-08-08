@@ -3,6 +3,8 @@
 Run: blog/.venv/bin/python blog/test_topic_drafts.py
 """
 
+import json
+
 from topic_drafts import (
     build_clusters,
     build_daily_draft,
@@ -351,6 +353,25 @@ def test_explicit_zero_limits_select_nothing():
     assert [topic["title"] for topic in remaining] == ["Only"]
 
 
+def test_private_source_item_map_does_not_leak_into_daily_draft():
+    rows = [
+        item(
+            "Seedance 2.5 API 正式上线", "https://official.test/seedance", "Official",
+            summary="Seedance 2.5 视频生成模型 API 正式开放。",
+            private_reader_note="must remain private",
+        ),
+    ]
+    cluster = build_clusters(rows, [{"member_indices": [1]}])[0]
+    assert cluster["_source_items"]
+    draft = build_daily_draft(
+        [cluster], {"topics": [editor_topic(1, "Seedance 发布")]},
+        draft_date="2026-08-08", generated_at="2026-08-08 08:35", window_hours=48,
+    )
+    serialized = json.dumps(draft, ensure_ascii=False)
+    assert "_source_items" not in serialized
+    assert "must remain private" not in serialized
+
+
 if __name__ == "__main__":
     test_same_publisher_does_not_inflate_source_count()
     test_tracking_variants_are_globally_deduped_before_clustering()
@@ -365,4 +386,5 @@ if __name__ == "__main__":
     test_model_title_is_truncated_before_it_reaches_the_publish_gate()
     test_source_title_is_truncated_before_attention_reaches_publish_gate()
     test_explicit_zero_limits_select_nothing()
+    test_private_source_item_map_does_not_leak_into_daily_draft()
     print("\n全部通过 ✅")

@@ -140,6 +140,19 @@ def _topic_id(sources):
     return "topic-" + digest
 
 
+def _private_source_item_map(items, normalized, members, sources):
+    """仅供来源回退读取的 canonical URL→原始条目映射，绝不进入草稿。"""
+    by_canonical = {}
+    for idx in members:
+        source = normalized[idx]
+        if source is not None:
+            by_canonical.setdefault(source["canonical_url"], dict(items[idx]))
+    return {
+        source["canonical_url"]: by_canonical[source["canonical_url"]]
+        for source in sources if source["canonical_url"] in by_canonical
+    }
+
+
 def build_clusters(items, raw_clusters):
     items = list(items or [])
     normalized = [normalize_source_item(item) for item in items]
@@ -173,6 +186,9 @@ def build_clusters(items, raw_clusters):
                 "member_indices": members,
                 "sources": sources,
                 "primary_item": primary_item,
+                "_source_items": _private_source_item_map(
+                    items, normalized, members, sources,
+                ),
             })
     for idx, source in enumerate(normalized):
         if idx not in claimed and source:
@@ -181,6 +197,9 @@ def build_clusters(items, raw_clusters):
                 "member_indices": [idx],
                 "sources": [source],
                 "primary_item": items[idx],
+                "_source_items": {
+                    source["canonical_url"]: dict(items[idx]),
+                },
             })
     return clusters
 

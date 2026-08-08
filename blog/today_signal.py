@@ -111,6 +111,15 @@ DECISION_NEGATED_LAUNCH_RE = re.compile(
 DECISION_NEGATED_CHINESE_LAUNCH_RE = re.compile(
     r"(?:尚未|并未|没有|不是|未)(?:正式)?(?:发布|上线|开放|推出|开源)"
 )
+_RELEASE_PRODUCT_VERSION_RE = re.compile(
+    r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)\s*[-_ ]?v?"
+    r"(\d+(?:\.\d+)*)(?![A-Za-z0-9.])"
+)
+_RELEASE_API_RE = re.compile(r"\bapi\b", re.IGNORECASE)
+_RELEASE_OPEN_WEIGHTS_RE = re.compile(
+    r"\bopen[ -]?weights?\b|\bopen[ -]?source\b|开源(?:权重)?|开放权重",
+    re.IGNORECASE,
+)
 BUZZ_SOURCES = (
     "x：", "x:", "hacker news", "reddit", "v2ex", "微博", "即刻",
     "公众号", "techmeme", "product hunt",
@@ -559,6 +568,28 @@ def _priority_rank(item):
     return 1 if _priority_signal_kind(item) else 0
 
 
+def _release_identity(item):
+    """返回严格的发布身份；只信任标题和摘要，不使用 URL 或来源名称。"""
+    if not isinstance(item, dict):
+        return None
+    trusted = {key: item.get(key) for key in ("title", "summary")}
+    if not _decision_priority_kind(trusted):
+        return None
+    text = " ".join(str(trusted.get(key) or "") for key in ("title", "summary"))
+    anchors = {
+        f"{product.lower()} {version.lower()}"
+        for product, version in _RELEASE_PRODUCT_VERSION_RE.findall(text)
+    }
+    if len(anchors) != 1:
+        return None
+    has_api = bool(_RELEASE_API_RE.search(text))
+    has_open_weights = bool(_RELEASE_OPEN_WEIGHTS_RE.search(text))
+    if has_api and has_open_weights:
+        return None
+    surface = "api" if has_api else "open_weights" if has_open_weights else "model_ga"
+    return "major_model_release", next(iter(anchors)), surface
+
+
 def _buzz_signal_kind(item):
     """识别“很多人正在提，但系统未必选中”的浮现候选。"""
     text = _item_text(item)
@@ -758,43 +789,83 @@ def _cluster_lines(clusters):
     return "\n\n".join(lines)
 
 
+def _readable_original(original):
+    return (
+        isinstance(original, dict)
+        and original.get("readable") is True
+        and isinstance(original.get("text"), str)
+        and bool(original["text"].strip())
+    )
+
+
+def _read_cluster_with_fallback(cluster):
+    """读取主来源，并只对同一严格发布身份尝试最多两个备用来源。"""
+    primary_item = dict(cluster.get("primary_item") or {})
+    primary_url = topic_drafts.canonicalize_url(primary_item.get("url"))
+    if not primary_url:
+        return None
+    raw_items = cluster.get("_source_items") or {}
+    primary_identity = _release_identity(
+        raw_items.get(primary_url) or primary_item
+    )
+    attempts = [(primary_url, primary_item)]
+    if primary_identity:
+        for source in cluster.get("sources") or []:
+            canonical_url = source.get("canonical_url") or ""
+            if canonical_url == primary_url or len(attempts) >= 3:
+                continue
+            raw_item = raw_items.get(canonical_url)
+            if _release_identity(raw_item) == primary_identity:
+                attempts.append((canonical_url, raw_item))
+
+    for canonical_url, raw_item in attempts:
+        url = (raw_item or {}).get("url") or canonical_url
+        try:
+            original = read_original(url)
+        except Exception:
+            continue
+        if not _readable_original(original):
+            continue
+
+        enriched = dict(cluster)
+        promoted = dict(primary_item)
+        if canonical_url != primary_url:
+            for key in ("id", "url", "source", "publishedAt", "published_at"):
+                if key in raw_item:
+                    promoted[key] = raw_item[key]
+        promoted["_original"] = original
+        enriched["primary_item"] = promoted
+        sources = []
+        for source in cluster.get("sources") or []:
+            normalized = dict(source)
+            normalized["verification_status"] = (
+                "readable" if normalized.get("canonical_url") == canonical_url else "unchecked"
+            )
+            sources.append(normalized)
+        if any(source.get("verification_status") == "readable" for source in sources):
+            enriched["sources"] = sources
+            return enriched
+    return None
+
+
 def _read_cluster_primaries(clusters, limit=SHORTLIST_N):
-    """只读每个事件簇的主信源，不可读的整簇不进入编辑。"""
+    """只读主来源；主来源失败时限于同一事件的严格备用来源回退。"""
     selected = list(clusters or [])[:min(SHORTLIST_N, max(0, int(limit or 0)))]
     if not selected:
         return []
     readable_by_position = {}
     with ThreadPoolExecutor(max_workers=min(6, len(selected))) as executor:
         futures = {
-            executor.submit(
-                read_original, (cluster.get("primary_item") or {}).get("url") or ""
-            ): (position, cluster)
+            executor.submit(_read_cluster_with_fallback, cluster): position
             for position, cluster in enumerate(selected)
         }
         for future in as_completed(futures):
-            position, cluster = futures[future]
+            position = futures[future]
             try:
-                original = future.result()
+                enriched = future.result()
             except Exception:
-                original = {"text": "", "method": "failed", "readable": False}
-            if not isinstance(original, dict) or not original.get("readable"):
-                continue
-
-            enriched = dict(cluster)
-            primary_item = dict(cluster.get("primary_item") or {})
-            primary_item["_original"] = original
-            enriched["primary_item"] = primary_item
-            primary_url = topic_drafts.canonicalize_url(primary_item.get("url"))
-            sources = []
-            marked_readable = False
-            for source in cluster.get("sources") or []:
-                normalized = dict(source)
-                if normalized.get("canonical_url") == primary_url:
-                    normalized["verification_status"] = "readable"
-                    marked_readable = True
-                sources.append(normalized)
-            if marked_readable:
-                enriched["sources"] = sources
+                enriched = None
+            if enriched:
                 readable_by_position[position] = enriched
     return [readable_by_position[index] for index in sorted(readable_by_position)]
 
