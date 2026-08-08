@@ -241,6 +241,96 @@ def test_main_line_is_cleaned_truncated_and_defaults_empty():
         assert draft["main_line"] == "", drifted
 
 
+def test_model_title_is_truncated_before_it_reaches_the_publish_gate():
+    from daily_issues import DAILY_TEXT_LIMITS
+    from daily_editor import apply_selection
+
+    clusters = build_clusters(
+        [item("Source", "https://source.test/news", "Source")],
+        [{"member_indices": [1]}],
+    )
+    long_title = "超长模型标题" * 20
+    draft = build_daily_draft(
+        clusters,
+        {"topics": [{
+            "cluster_index": 1,
+            "category": "模型发布",
+            "title": long_title,
+            "what_happened": "官方发布了新模型。",
+            "discussion_focus": [],
+            "why_ranked": "它会影响近期产品判断。",
+        }]},
+        draft_date="2026-08-07",
+        generated_at="2026-08-07 08:35",
+        window_hours=48,
+    )
+
+    assert len(draft["topics"][0]["title"]) == DAILY_TEXT_LIMITS["title_max"]
+    assert draft["topics"][0]["title"] == long_title[:DAILY_TEXT_LIMITS["title_max"]]
+    selected = apply_selection(
+        draft,
+        [{"topic_id": draft["topics"][0]["topic_id"]}],
+    )
+    assert selected[0]["title"] == draft["topics"][0]["title"]
+
+
+def test_source_title_is_truncated_before_attention_reaches_publish_gate():
+    from datetime import datetime
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from daily_editor import apply_selection
+    from daily_issues import DAILY_TEXT_LIMITS, DailyIssueStore
+
+    # 2026-08-07 production incident: this 62-character provider headline was
+    # promoted to attention unchanged and blocked the entire issue at 60.
+    long_title = (
+        "NVIDIA 发布 Alpamayo 2 Super：面向 Robotaxi 与自动驾驶的 "
+        "34B 开源视觉-语言-动作模型"
+    )
+    assert len(long_title) == DAILY_TEXT_LIMITS["title_max"] + 2
+    rows = [
+        item("Selected", "https://selected.test/news", "Selected"),
+        item(
+            long_title,
+            "https://attention.test/news",
+            "Attention",
+            summary="简短摘要。",
+        ),
+    ]
+    clusters = build_clusters(rows, [
+        {"member_indices": [1]},
+        {"member_indices": [2]},
+    ])
+    for cluster in clusters:
+        for source in cluster["sources"]:
+            source["verification_status"] = "readable"
+    draft = build_daily_draft(
+        clusters,
+        {"topics": [editor_topic(1, "Selected")]},
+        draft_date="2026-08-07",
+        generated_at="2026-08-07 08:35",
+        window_hours=48,
+    )
+    attention, remaining = split_attention_candidates(draft["candidates"], limit=1)
+    draft["attention"] = attention
+    draft["candidates"] = remaining
+    selected = apply_selection(
+        draft,
+        [{"topic_id": draft["topics"][0]["topic_id"]}],
+    )
+
+    assert len(attention[0]["title"]) == DAILY_TEXT_LIMITS["title_max"]
+    with TemporaryDirectory() as tmp:
+        issue = DailyIssueStore(Path(tmp), "Asia/Shanghai").publish(
+            "2026-08-07",
+            selected,
+            attention,
+            now=datetime.fromisoformat("2026-08-07T08:35:00+08:00"),
+        )
+    assert issue["attention"][0]["title"] == long_title[:DAILY_TEXT_LIMITS["title_max"]]
+
+
 def test_explicit_zero_limits_select_nothing():
     clusters = build_clusters(
         [item("Only", "https://only.test/news", "Only")],
@@ -272,5 +362,7 @@ if __name__ == "__main__":
     test_candidate_defaults_and_topic_aliases_come_from_trusted_cluster()
     test_attention_split_is_disjoint_and_uses_supported_statuses()
     test_main_line_is_cleaned_truncated_and_defaults_empty()
+    test_model_title_is_truncated_before_it_reaches_the_publish_gate()
+    test_source_title_is_truncated_before_attention_reaches_publish_gate()
     test_explicit_zero_limits_select_nothing()
     print("\n全部通过 ✅")

@@ -238,7 +238,12 @@ def _base_topic(cluster):
         "topic_id": str(cluster.get("topic_id") or ""),
         "rank": 0,
         "category": _clean_text(primary_item.get("category")),
-        "title": _clean_text(primary_item.get("title")),
+        # Provider headlines also feed the public "attention" list.  Keep them
+        # inside the same hard contract as editor-written titles before the
+        # draft is cached; the publish gate remains strict as a final defense.
+        "title": _clean_text(primary_item.get("title"))[
+            :DAILY_TEXT_LIMITS["title_max"]
+        ],
         "what_happened": _one_sentence(primary_item.get("summary")),
         "discussion_focus": [],
         "why_ranked": "等待编辑确认",
@@ -268,7 +273,10 @@ def normalize_editor_topic(raw, clusters, rank):
     if topic is None or not topic.get("topic_id"):
         return None
 
-    title = _clean_text(raw.get("title"))
+    # The model is instructed to keep titles short, but its output is untrusted.
+    # Enforce the storage contract here so one verbose title cannot make the
+    # otherwise valid daily draft fail later at the auto-publish gate.
+    title = _clean_text(raw.get("title"))[:DAILY_TEXT_LIMITS["title_max"]]
     what_happened = _one_sentence(raw.get("what_happened"))
     why_ranked = _one_sentence(raw.get("why_ranked"))
     if not title or not what_happened or not why_ranked:
