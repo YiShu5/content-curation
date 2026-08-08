@@ -42,7 +42,7 @@ def test_homepage_is_brief_only_and_links_library():
         app.config["DAILY_ISSUES_DIR"] = original_dir
 
     assert resp.status_code == 200
-    assert "还没有发布第一期" in html
+    assert "今天的判断还在编辑中" in html
     # 首页只做简报：深度库不再内嵌，只留一个入口链接
     assert 'id="deep-library"' not in html
     assert '/library' in html

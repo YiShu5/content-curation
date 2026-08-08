@@ -301,6 +301,23 @@ body.landing-page > main.container {
   line-height: 1.6;
 }
 
+.cognition-copy-fallback {
+  width: 100%;
+  min-height: 110px;
+  margin-top: 14px;
+  padding: 12px;
+  resize: vertical;
+  border: 1px solid var(--p-blue);
+  border-radius: var(--p-r-s);
+  color: var(--p-ink);
+  background: var(--p-card);
+  font: 500 13px/1.7 var(--font);
+}
+
+.cognition-copy-fallback[hidden] {
+  display: none;
+}
+
 .cognition-share-actions {
   display: flex;
   flex-wrap: wrap;

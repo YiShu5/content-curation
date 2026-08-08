@@ -2,12 +2,12 @@
 
 - Source visual truth: `/Users/yishu/.codex/generated_images/019fe036-5e14-7691-b2f2-cc36f725befd/exec-6d683af6-94f0-4654-a446-6354a74e321c.png`
 - Implementation URL: `http://localhost:5055/`
-- Rendered clipping: `/tmp/noisefilter-cognition-live-v4.png`
-- Desktop homepage screenshot: `/tmp/noisefilter-cognition-home-v4.png`
-- Desktop dialog screenshot: `/tmp/noisefilter-cognition-dialog-v4.png`
+- Rendered clipping: `/tmp/noisefilter-cognition-live-v5.png`
+- Desktop homepage screenshot: `/tmp/noisefilter-cognition-home-v5.png`
+- Desktop dialog screenshot: `/tmp/noisefilter-cognition-dialog-v5.png`
 - Mobile homepage screenshot: `/tmp/noisefilter-cognition-home-mobile-top-v4.png`
-- Mobile dialog screenshot: `/tmp/noisefilter-cognition-dialog-mobile-v4.png`
-- Full side-by-side comparison: `/tmp/noisefilter-cognition-comparison-v2.png`
+- Mobile dialog screenshot: `/tmp/noisefilter-cognition-dialog-mobile-v5.png`
+- Full side-by-side comparison: `/tmp/noisefilter-cognition-comparison-v3.png`
 - State: published `2026-08-08` issue, public visitor, clipping dialog open.
 
 ## Normalization
@@ -40,7 +40,8 @@ The original-size side-by-side file keeps both 1242 × 1656 panels readable at 1
 - Preview loaded at 1242 × 1656; the image-error status remained hidden.
 - Save link points to the dated public PNG route.
 - Copy action changed to “文案已复制”.
-- Native file share remains progressive: it appears only when the browser reports support; save and copy remain available otherwise.
+- Native file share remains progressive: it appeared in the supported local browser; save and copy remain available when capability preparation fails.
+- The exported-image URL includes its content digest, so a published revision produces a new URL for browser and social-crawler caches.
 - Browser console warnings/errors checked after desktop and mobile interaction: none.
 
 ## Comparison history
@@ -51,13 +52,19 @@ The original-size side-by-side file keeps both 1242 × 1656 panels readable at 1
 - [P2] The judgment and reasoning typography were smaller than the selected mock and weakened the newspaper hierarchy.
 - [P2] Archive/footer distribution left too much accidental lower-page whitespace.
 - Fixes: post-processed the illustration to RGBA transparency; increased judgment and reasoning type scales; changed the card body/archive to a flex rhythm that anchors the final sections.
-- Post-fix evidence: `/tmp/noisefilter-cognition-comparison-v2.png` and `/tmp/noisefilter-cognition-live-v4.png`.
+- Post-fix evidence: `/tmp/noisefilter-cognition-comparison-v3.png` and `/tmp/noisefilter-cognition-live-v5.png`.
 
 ### Iteration 2
 
 - [P2] In local cross-origin preview, failure to prepare the optional native-share file incorrectly displayed the image-error message even though the image had loaded successfully.
 - Fix: decoupled native-share capability failure from preview failure. Only the image element's real error state now hides the preview; save/copy remain intact.
-- Post-fix evidence: `/tmp/noisefilter-cognition-dialog-v4.png` and `/tmp/noisefilter-cognition-dialog-mobile-v4.png` show the loaded card with no false error message.
+- Post-fix evidence: `/tmp/noisefilter-cognition-dialog-v5.png` and `/tmp/noisefilter-cognition-dialog-mobile-v5.png` show the loaded card with no false error message.
+
+### Iteration 3
+
+- [P2] Review found that a stable image URL could let browser/social caches retain a pre-revision card, simultaneous first requests could race while writing one PNG, and the copy-error message did not expose selectable text.
+- Fixes: versioned the image URL with the content digest; added in-process and cross-process generation locking plus temporary-file validation and atomic publish; added a real readonly copy fallback; added a post-listener check for an image that failed before JavaScript initialized.
+- Post-fix evidence: versioned URL `cognition-card.png?v=8a49594919cd0362`; concurrent/invalid-cache route tests; desktop and mobile browser screenshots above; 21/21 blog test files passed.
 
 ## Findings
 

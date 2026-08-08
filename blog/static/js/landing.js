@@ -7,6 +7,7 @@
   const copyButton = document.getElementById('cognitionCopyButton');
   const nativeShareButton = document.getElementById('cognitionNativeShareButton');
   const errorMessage = document.getElementById('cognitionShareError');
+  const copyFallback = document.getElementById('cognitionCopyFallback');
   const payloadNode = document.getElementById('cognitionSharePayload');
   if (!trigger || !dialog || !payloadNode) return;
 
@@ -112,7 +113,10 @@
     trigger.focus({ preventScroll: true });
   });
 
-  if (preview) preview.addEventListener('error', showImageError);
+  if (preview) {
+    preview.addEventListener('error', showImageError);
+    if (preview.complete && preview.naturalWidth === 0) showImageError();
+  }
 
   if (downloadButton) {
     downloadButton.addEventListener('click', function () {
@@ -129,7 +133,12 @@
         if (!reduceMotion) copyButton.classList.add('is-success');
         track('clip_copy', payload.judgment || '今日认知剪报', payload.canonicalUrl || '');
       } catch (_error) {
-        copyButton.textContent = '复制失败，请长按选择文字';
+        copyButton.textContent = '请复制下方文字';
+        if (copyFallback) {
+          copyFallback.hidden = false;
+          copyFallback.focus();
+          copyFallback.select();
+        }
       }
       copyButton.dataset.defaultLabel = originalCopyLabel;
     });

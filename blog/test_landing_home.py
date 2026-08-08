@@ -114,6 +114,9 @@ def test_landing_script_supports_dialog_download_copy_share_and_fallbacks():
         "文案已复制", "prefers-reduced-motion",
     ):
         assert token in source_text
+    assert "preview.complete && preview.naturalWidth === 0" in source_text
+    assert "cognitionCopyFallback" in source_text
+    assert "copyFallback.select()" in source_text
 
 
 def test_native_share_preparation_failure_keeps_valid_preview_visible():
@@ -134,6 +137,8 @@ def test_home_has_one_cognition_share_dialog_with_complete_actions():
     assert 'id="cognitionCopyButton"' in html
     assert 'id="cognitionNativeShareButton"' in html
     assert 'id="cognitionShareError"' in html
+    assert 'id="cognitionCopyFallback"' in html
+    assert "我今天带走的判断" in html
     assert "图片暂时无法生成，但你仍可以复制文字分享" in html
     assert "https://noise.example/daily/2026-07-11/cognition-card.png" in html
     assert "https://noise.example/daily/2026-07-11" in html

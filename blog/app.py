@@ -6,7 +6,10 @@ import hashlib
 import json
 import html
 import os
+import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -94,6 +97,14 @@ from daily_issues import (
     validate_issue_date,
 )
 import daily_editor
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - production and supported dev hosts are Unix
+    fcntl = None
+
+
+_COGNITION_RENDER_LOCK = threading.Lock()
 
 app = Flask(__name__)
 app.config.from_object(Config)
@@ -248,9 +259,14 @@ def _issue_view(issue, *, is_home, daily_error=""):
     admin_action = "publish" if is_home and issue_date != today else ("revise" if issue else "publish")
     admin_target_date = issue_date if admin_action == "revise" else today
     public_base = str(app.config.get("PUBLIC_BASE_URL") or request.url_root).rstrip("/")
-    cognition_path = (
-        url_for("cognition_card", issue_date=issue_date) if issue_date else ""
-    )
+    cognition_path = ""
+    if issue_date:
+        import xhs_card
+        cognition_path = url_for(
+            "cognition_card",
+            issue_date=issue_date,
+            v=xhs_card.cognition_card_digest(issue),
+        )
     cognition_public = f"{public_base}{cognition_path}" if cognition_path else ""
     draft_available = True
     draft_message = ""
@@ -526,26 +542,75 @@ def cognition_card(issue_date):
     digest = xhs_card.cognition_card_digest(issue)
     output_dir = Path(app.config["COGNITION_CARD_DIR"])
     output = output_dir / f"{issue_date}-{digest}.png"
-    if not output.exists():
+    if not _valid_png(output):
         output_dir.mkdir(parents=True, exist_ok=True)
-        illustration = Path(app.static_folder) / "img" / "cognition-lock-path-sprout.png"
-        if not illustration.is_file():
-            app.logger.error("cognition card illustration is missing")
-            abort(503, description="剪报暂时无法生成")
-        ok, error = xhs_card.render_cognition_card(
-            issue,
-            output,
-            illustration.resolve().as_uri(),
-        )
-        if not ok:
-            app.logger.error("cognition card render failed: %s", error)
-            abort(503, description="剪报暂时无法生成")
+        with _cognition_card_generation_lock(output_dir, digest):
+            if not _valid_png(output):
+                output.unlink(missing_ok=True)
+                illustration = Path(app.static_folder) / "img" / "cognition-lock-path-sprout.png"
+                if not illustration.is_file():
+                    app.logger.error("cognition card illustration is missing")
+                    abort(503, description="剪报暂时无法生成")
+                fd, temp_name = tempfile.mkstemp(
+                    prefix=f".{issue_date}-{digest}-",
+                    suffix=".tmp.png",
+                    dir=output_dir,
+                )
+                os.close(fd)
+                temp_output = Path(temp_name)
+                temp_output.unlink(missing_ok=True)
+                try:
+                    ok, error = xhs_card.render_cognition_card(
+                        issue,
+                        temp_output,
+                        illustration.resolve().as_uri(),
+                    )
+                    if not ok or not _valid_png(temp_output):
+                        app.logger.error(
+                            "cognition card render failed: %s",
+                            error or "invalid PNG output",
+                        )
+                        abort(503, description="剪报暂时无法生成")
+                    os.replace(temp_output, output)
+                finally:
+                    temp_output.unlink(missing_ok=True)
+                    temp_output.with_suffix(".html").unlink(missing_ok=True)
     return send_file(
         output,
         mimetype="image/png",
         etag=digest,
         max_age=86400,
     )
+
+
+def _valid_png(path):
+    """Reject partial/crash-left cache files before serving them."""
+    path = Path(path)
+    try:
+        if path.stat().st_size < 32:
+            return False
+        with path.open("rb") as handle:
+            head = handle.read(8)
+            handle.seek(-12, os.SEEK_END)
+            tail = handle.read(12)
+        return head == b"\x89PNG\r\n\x1a\n" and tail == b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    except (OSError, ValueError):
+        return False
+
+
+@contextmanager
+def _cognition_card_generation_lock(output_dir, digest):
+    """Serialize first render in-process and across WSGI workers."""
+    lock_path = Path(output_dir) / f".{digest}.lock"
+    with _COGNITION_RENDER_LOCK:
+        with lock_path.open("a+", encoding="utf-8") as lock_handle:
+            if fcntl is not None:
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
 # 问句型查询的标志词（命中则走「AI 综合回答」，否则纯列卡片）

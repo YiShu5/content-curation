@@ -14,7 +14,7 @@ import text_card
 import today_signal
 
 XHS_W, XHS_H = 1242, 1656   # 小红书标准 3:4 竖版
-COGNITION_CARD_VERSION = 4
+COGNITION_CARD_VERSION = 5
 
 COGNITION_LABEL_RULES = (
     ("AI 安全治理", ("安全", "风险", "治理", "攻击", "评估")),
@@ -290,8 +290,9 @@ def _cognition_payload(issue):
     why = str(topic.get("why_ranked") or "").strip()
     missing = str(topic.get("missing_angle") or "").strip()
     judgment = _soft_clip(why or main_line or what, 54)
-    punctuation = judgment[-1] if judgment[-1:] in "。！？!?" else "。"
-    if judgment[-1:] in "。！？!?":
+    ending = judgment[-1:]
+    punctuation = ending if ending in "。！？!?" else ("" if ending == "…" else "。")
+    if ending in "。！？!?":
         judgment = judgment[:-1]
     return {
         "date": str(issue.get("issue_date") or "").strip(),

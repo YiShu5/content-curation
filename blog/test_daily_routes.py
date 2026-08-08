@@ -3,9 +3,12 @@
 Run: blog/.venv/bin/python blog/test_daily_routes.py
 """
 
+import base64
 import json
 import sys
+import time
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,9 +21,13 @@ import app as app_module
 from app import app
 from daily_issues import DailyIssueStore
 import today_signal
+import xhs_card
 
 
 LA = ZoneInfo("America/Los_Angeles")
+PNG_STUB = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nkwAAAAASUVORK5CYII="
+)
 
 
 def source(source_id="source-1", status="readable"):
@@ -251,7 +258,7 @@ def test_cognition_card_route_serves_published_issue_with_etag_and_cache():
     def fake_render(issue, out_png, illustration_url):
         calls.append((issue["issue_date"], illustration_url))
         Path(out_png).parent.mkdir(parents=True, exist_ok=True)
-        Path(out_png).write_bytes(b"\x89PNG\r\n\x1a\n")
+        Path(out_png).write_bytes(PNG_STUB)
         return True, ""
 
     with issue_client() as (client, store, _):
@@ -270,9 +277,7 @@ def test_cognition_card_route_serves_published_issue_with_etag_and_cache():
 def test_cognition_card_etag_changes_after_published_revision():
     def fake_render(issue, out_png, illustration_url):
         Path(out_png).parent.mkdir(parents=True, exist_ok=True)
-        Path(out_png).write_bytes(
-            b"\x89PNG\r\n\x1a\n" + str(issue["revision"]).encode()
-        )
+        Path(out_png).write_bytes(PNG_STUB)
         return True, ""
 
     with issue_client() as (client, store, _):
@@ -306,10 +311,59 @@ def test_cognition_card_route_returns_safe_404_and_503_states():
 
 def test_home_uses_dated_cognition_card_as_social_image():
     with issue_client() as (client, store, _):
-        publish_fixture(store, "2026-07-11", "可分享主题")
+        issue = publish_fixture(store, "2026-07-11", "可分享主题")
         html = client.get("/").get_data(as_text=True)
-    expected = "https://noise.example/daily/2026-07-11/cognition-card.png"
+    digest = xhs_card.cognition_card_digest(issue)
+    expected = f"https://noise.example/daily/2026-07-11/cognition-card.png?v={digest}"
     assert f'<meta property="og:image" content="{expected}">' in html
+
+
+def test_cognition_card_regenerates_invalid_cache_atomically():
+    calls = []
+
+    def fake_render(issue, out_png, illustration_url):
+        calls.append(Path(out_png))
+        Path(out_png).write_bytes(PNG_STUB)
+        return True, ""
+
+    with issue_client() as (client, store, root):
+        issue = publish_fixture(store, "2026-07-11", "修复残缺缓存")
+        digest = xhs_card.cognition_card_digest(issue)
+        output = root / "cognition-cards" / f"2026-07-11-{digest}.png"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"partial")
+        with patch("xhs_card.render_cognition_card", side_effect=fake_render):
+            response = client.get("/daily/2026-07-11/cognition-card.png")
+        assert response.status_code == 200
+        assert output.read_bytes() == PNG_STUB
+        assert len(calls) == 1
+        assert calls[0] != output
+        assert not list(output.parent.glob("*.tmp.png"))
+
+
+def test_cognition_card_concurrent_first_requests_render_once():
+    calls = []
+
+    def fake_render(issue, out_png, illustration_url):
+        calls.append(Path(out_png))
+        time.sleep(0.1)
+        Path(out_png).write_bytes(PNG_STUB)
+        return True, ""
+
+    with issue_client() as (_client, store, _root):
+        publish_fixture(store, "2026-07-11", "并发生成")
+
+        def fetch_card(_index):
+            with app.test_client() as thread_client:
+                return thread_client.get(
+                    "/daily/2026-07-11/cognition-card.png"
+                ).status_code
+
+        with patch("xhs_card.render_cognition_card", side_effect=fake_render):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                statuses = list(pool.map(fetch_card, range(2)))
+    assert statuses == [200, 200]
+    assert len(calls) == 1
 
 
 if __name__ == "__main__":

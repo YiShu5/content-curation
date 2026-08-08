@@ -16,6 +16,7 @@
         <img id="cognitionCardPreview" src="{{ cognition_card_url }}" alt="{{ issue.issue_date }} 个人认知剪报：{{ judgment }}">
       </figure>
       <p id="cognitionShareError" class="cognition-share-error" role="status" hidden>图片暂时无法生成，但你仍可以复制文字分享。</p>
+      <textarea id="cognitionCopyFallback" class="cognition-copy-fallback" aria-label="可手动复制的分享文案" readonly hidden>{{ clipping_text }}</textarea>
 
       <div class="cognition-share-actions">
         <a id="cognitionDownloadButton" class="cognition-share-primary" href="{{ cognition_card_url }}" download="noise-filter-cognition-{{ issue.issue_date }}.png">保存剪报</a>

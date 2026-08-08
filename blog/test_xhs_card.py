@@ -229,6 +229,16 @@ def test_cognition_digest_changes_when_renderer_version_changes():
     assert before != after
 
 
+def test_cognition_clipped_judgment_does_not_add_period_after_ellipsis():
+    issue = issue_fixture()
+    issue["topics"][0]["why_ranked"] = "这是一个没有句号但会超过剪报判断长度限制的判断" * 4
+    payload = xhs_card._cognition_payload(issue)
+    html = xhs_card._cognition_html(issue, "file:///safe/illustration.png")
+    assert payload["judgment"].endswith("…")
+    assert payload["punctuation"] == ""
+    assert "…。" not in html
+
+
 def test_render_cognition_card_uses_existing_png_pipeline():
     calls = []
 
