@@ -47,11 +47,50 @@ def test_warn_verdict_carries_notes():
 
 
 def test_malformed_llm_output_degrades_safely():
-    # verdict 缺失 → pass；warn 但零有效 note → 仍必须是警告（绝不能反向输出"通过"背书）
+    # 缺失 verdict 不能默认成 pass；warn 但零有效 note 仍必须是警告。
     line = run_review(issue_fixture(), [], [], chat=lambda p: {"nonsense": True})
-    assert line.startswith("✅ 终审通过")
+    assert not line.startswith("✅ 终审通过")
+    assert "终审结果不可用，建议人工过目" in line
     line2 = run_review(issue_fixture(), [], [], chat=lambda p: {"verdict": "warn", "notes": ["  "]})
     assert line2.startswith("⚠️ 终审提示：") and "人工过目" in line2
+
+
+def test_only_exact_pass_schema_can_render_green():
+    malformed_payloads = (
+        None,
+        [],
+        "pass",
+        {"notes": []},
+        {"verdict": "approve", "notes": []},
+        {"verdict": None, "notes": []},
+        {"verdict": True, "notes": []},
+        {"verdict": 1, "notes": []},
+        {"verdict": ["pass"], "notes": []},
+        {"verdict": "pass"},
+        {"verdict": "pass", "notes": None},
+        {"verdict": "pass", "notes": ""},
+        {"verdict": "pass", "notes": ["看似通过但附带异常备注"]},
+    )
+
+    for payload in malformed_payloads:
+        line = run_review(issue_fixture(), [], [], chat=lambda p, value=payload: value)
+        assert not line.startswith("✅ 终审通过"), payload
+        assert "终审结果不可用，建议人工过目" in line, payload
+
+
+def test_warn_with_malformed_notes_stays_warning():
+    malformed_notes = (None, "单个字符串", {"note": "dict"}, 42, ["  "], [123])
+
+    for notes in malformed_notes:
+        line = run_review(
+            issue_fixture(),
+            [],
+            [],
+            chat=lambda p, value=notes: {"verdict": "warn", "notes": value},
+        )
+        assert line.startswith("⚠️ 终审提示："), notes
+        assert "建议人工过目" in line, notes
+        assert not line.startswith("✅ 终审通过"), notes
 
 
 def test_string_float_scores_do_not_crash():

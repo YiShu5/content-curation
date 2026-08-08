@@ -102,12 +102,18 @@ def run_review(issue, aihot_items, trends, chat=None):
     data = chat(_REVIEW_PROMPT.format(main_line=main_line, topics=topics,
                                       attention=attention,
                                       aihot=aihot, trends=trend_lines))
-    verdict = str(data.get("verdict") or "pass")
-    notes = [str(n)[:60] for n in (data.get("notes") or []) if str(n).strip()][:2]
-    if verdict == "warn":
-        # 模型报 warn 但没给细节时，绝不能反向输出"通过"背书
-        return "⚠️ 终审提示：" + ("；".join(notes) if notes else "模型标记警告但未给出细节，建议人工过目")
-    return "✅ 终审通过：未见遗漏与硬伤"
+    if data == {"verdict": "pass", "notes": []}:
+        return "✅ 终审通过：未见遗漏与硬伤"
+
+    if not isinstance(data, dict) or data.get("verdict") != "warn":
+        return "ℹ️ 终审结果不可用，建议人工过目"
+
+    raw_notes = data.get("notes")
+    notes = []
+    if isinstance(raw_notes, list) and all(isinstance(n, str) for n in raw_notes):
+        notes = [n[:60] for n in raw_notes if n.strip()][:2]
+    # 模型报 warn 但没给细节时，绝不能反向输出"通过"背书
+    return "⚠️ 终审提示：" + ("；".join(notes) if notes else "模型标记警告但未给出细节，建议人工过目")
 
 
 def main():

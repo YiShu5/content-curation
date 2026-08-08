@@ -8,6 +8,7 @@ import json
 from topic_drafts import (
     build_clusters,
     build_daily_draft,
+    canonicalize_url,
     dedupe_input_items_by_canonical_url,
     dedupe_source_items,
     normalize_source_item,
@@ -56,6 +57,47 @@ def test_tracking_variants_are_globally_deduped_before_clustering():
         item("B", "https://example.com/b", "Example", score=70),
     ])
     assert [row["title"] for row in rows] == ["A better", "B"]
+
+
+def test_hostname_root_and_unicode_dot_variants_share_one_identity():
+    variants = (
+        "https://openai.com/release",
+        "https://openai.com./release",
+        "https://openai。com/release",
+        "https://openai．com/release",
+        "https://openai｡com/release",
+    )
+    canonical = {canonicalize_url(value) for value in variants}
+    assert canonical == {"https://openai.com/release"}, canonical
+
+    publisher_keys = {
+        normalize_source_item(item("Release", value, "OpenAI"))["publisher_key"]
+        for value in variants
+    }
+    assert publisher_keys == {"openai.com"}, publisher_keys
+
+
+def test_malformed_authority_is_skipped_instead_of_aborting_daily_input():
+    malformed = ("http://[::1", "http://exa／mple.com/x", "https://host.test:bad/x")
+    for value in malformed:
+        assert canonicalize_url(value) == "", value
+    rows = dedupe_input_items_by_canonical_url([
+        item("Bad", malformed[0], "Bad"),
+        item("Good", "https://example.com/good", "Good"),
+    ])
+    assert [row["title"] for row in rows] == ["Good"]
+
+
+def test_dot_segments_cannot_spoof_a_shared_platform_account():
+    assert canonicalize_url(
+        "https://x.com/openai/../evil/status/1"
+    ) == "https://x.com/evil/status/1"
+    assert canonicalize_url(
+        "https://x.com/openai/%2e%2e/evil/status/1"
+    ) == "https://x.com/evil/status/1"
+    assert canonicalize_url(
+        "https://x.com/openai/%2f..%2fevil/status/1"
+    ) == ""
 
 
 def test_same_publisher_representative_is_stable_when_input_reverses():
@@ -474,6 +516,9 @@ def test_private_source_item_map_does_not_leak_into_daily_draft():
 if __name__ == "__main__":
     test_same_publisher_does_not_inflate_source_count()
     test_tracking_variants_are_globally_deduped_before_clustering()
+    test_hostname_root_and_unicode_dot_variants_share_one_identity()
+    test_malformed_authority_is_skipped_instead_of_aborting_daily_input()
+    test_dot_segments_cannot_spoof_a_shared_platform_account()
     test_same_publisher_representative_is_stable_when_input_reverses()
     test_cluster_indices_are_validated_and_omitted_items_survive()
     test_llm_source_count_is_ignored_and_rank_is_contiguous()

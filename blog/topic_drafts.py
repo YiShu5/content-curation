@@ -2,12 +2,30 @@
 
 import hashlib
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from daily_issues import DAILY_TEXT_LIMITS
 
 
 DROP_QUERY_KEYS = {"fbclid", "gclid", "ref", "source"}
+
+
+def _normalize_url_path(path):
+    """RFC 3986 dot-segment 消解，并拒绝编码后的隐式路径分隔符。"""
+    segments = []
+    for segment in str(path or "/").split("/"):
+        decoded = unquote(segment)
+        if "/" in decoded or "\\" in decoded:
+            return ""
+        if decoded == ".":
+            continue
+        if decoded == "..":
+            if segments and segments[-1] != "":
+                segments.pop()
+            continue
+        segments.append(segment)
+    normalized = "/".join(segments)
+    return normalized or "/"
 
 
 def _safe_int(value, default=0):
@@ -32,16 +50,34 @@ def _one_sentence(value):
 
 
 def canonicalize_url(value):
-    parsed = urlsplit(str(value or "").strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        raw_host = (parsed.hostname or "").translate(str.maketrans({
+            "。": ".", "．": ".", "｡": ".",
+        }))
+        host = raw_host.encode("idna").decode("ascii").lower().rstrip(".")
+        port = parsed.port
+    except (UnicodeError, ValueError):
         return ""
-    host = parsed.netloc.lower().removeprefix("www.")
+    host = host.removeprefix("www.")
+    if not host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    path = _normalize_url_path(parsed.path)
+    if not path:
+        return ""
     query = [
         (key, val) for key, val in parse_qsl(parsed.query, keep_blank_values=True)
         if not key.lower().startswith("utm_") and key.lower() not in DROP_QUERY_KEYS
     ]
     return urlunsplit((
-        parsed.scheme.lower(), host, parsed.path.rstrip("/") or "/",
+        parsed.scheme.lower(), netloc, path.rstrip("/") or "/",
         urlencode(query), "",
     ))
 
@@ -140,17 +176,16 @@ def _topic_id(sources):
     return "topic-" + digest
 
 
-def _private_source_item_map(items, normalized, members, sources):
+def _private_source_item_map(items, normalized, members):
     """仅供来源回退读取的 canonical URL→原始条目映射，绝不进入草稿。"""
     by_canonical = {}
     for idx in members:
         source = normalized[idx]
         if source is not None:
             by_canonical.setdefault(source["canonical_url"], dict(items[idx]))
-    return {
-        source["canonical_url"]: by_canonical[source["canonical_url"]]
-        for source in sources if source["canonical_url"] in by_canonical
-    }
+    # 公开 sources 会按机构去重；这份私有映射必须保留每个 URL，
+    # 否则错聚类会在服务端按 exact event 拆分之前就吞掉真实发布。
+    return by_canonical
 
 
 def build_clusters(items, raw_clusters):
@@ -187,7 +222,7 @@ def build_clusters(items, raw_clusters):
                 "sources": sources,
                 "primary_item": primary_item,
                 "_source_items": _private_source_item_map(
-                    items, normalized, members, sources,
+                    items, normalized, members,
                 ),
             })
     for idx, source in enumerate(normalized):
