@@ -560,11 +560,15 @@ def cognition_card(issue_date):
                 temp_output = Path(temp_name)
                 temp_output.unlink(missing_ok=True)
                 try:
-                    ok, error = xhs_card.render_cognition_card(
-                        issue,
-                        temp_output,
-                        illustration.resolve().as_uri(),
-                    )
+                    try:
+                        ok, error = xhs_card.render_cognition_card(
+                            issue,
+                            temp_output,
+                            illustration.resolve().as_uri(),
+                        )
+                    except Exception:
+                        app.logger.exception("cognition card renderer raised")
+                        abort(503, description="剪报暂时无法生成")
                     if not ok or not _valid_png(temp_output):
                         app.logger.error(
                             "cognition card render failed: %s",

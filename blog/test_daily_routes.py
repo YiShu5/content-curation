@@ -303,10 +303,17 @@ def test_cognition_card_route_returns_safe_404_and_503_states():
         publish_fixture(store, "2026-07-11", "渲染失败主题")
         with patch("xhs_card.render_cognition_card", return_value=(False, "Chrome 缺失")):
             failed = client.get("/daily/2026-07-11/cognition-card.png")
+        with patch(
+            "xhs_card.render_cognition_card",
+            side_effect=RuntimeError("unexpected renderer failure"),
+        ):
+            raised = client.get("/daily/2026-07-11/cognition-card.png")
     assert invalid.status_code == 404
     assert absent.status_code == 404
     assert failed.status_code == 503
     assert "Chrome 缺失" not in failed.get_data(as_text=True)
+    assert raised.status_code == 503
+    assert "unexpected renderer failure" not in raised.get_data(as_text=True)
 
 
 def test_home_uses_dated_cognition_card_as_social_image():

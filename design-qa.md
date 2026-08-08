@@ -63,7 +63,7 @@ The original-size side-by-side file keeps both 1242 × 1656 panels readable at 1
 ### Iteration 3
 
 - [P2] Review found that a stable image URL could let browser/social caches retain a pre-revision card, simultaneous first requests could race while writing one PNG, and the copy-error message did not expose selectable text.
-- Fixes: versioned the image URL with the content digest; added in-process and cross-process generation locking plus temporary-file validation and atomic publish; added a real readonly copy fallback; added a post-listener check for an image that failed before JavaScript initialized.
+- Fixes: versioned the image URL with the content digest; added in-process and cross-process generation locking plus temporary-file validation and atomic publish; mapped unexpected renderer exceptions to the same safe 503 fallback; added a real readonly copy fallback; added a post-listener check for an image that failed before JavaScript initialized.
 - Post-fix evidence: versioned URL `cognition-card.png?v=8a49594919cd0362`; concurrent/invalid-cache route tests; desktop and mobile browser screenshots above; 21/21 blog test files passed.
 
 ## Findings
