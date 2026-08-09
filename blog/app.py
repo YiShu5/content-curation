@@ -220,13 +220,23 @@ _CONTENT_SECURITY_POLICY = "; ".join((
 ))
 
 
+def _request_uses_https():
+    """Accept HTTPS directly or from the loopback reverse proxy only."""
+    if request.is_secure:
+        return True
+    if request.remote_addr not in {"127.0.0.1", "::1"}:
+        return False
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0]
+    return forwarded_proto.strip().lower() == "https"
+
+
 @app.after_request
 def apply_response_policy(response):
     response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["X-Frame-Options"] = "DENY"
-    if request.is_secure:
+    if _request_uses_https():
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if (
         request.path.startswith(("/admin/", "/ingest", "/signal/attention"))

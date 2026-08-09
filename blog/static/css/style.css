@@ -1907,6 +1907,10 @@ body { background: #F6F4F0; }   /* 暖灰底，降噪感 */
     opacity: 1;
     pointer-events: auto;
 }
+.pocket-panel:focus-within {
+    border-color: var(--line-blue);
+    box-shadow: 0 0 0 3px rgba(36, 86, 214, .18), var(--shadow-md);
+}
 .pocket-panel input {
     border: none;
     outline: none;
