@@ -132,6 +132,22 @@ def test_format_message_folds_overflow_into_tail():
     assert "（7 条）" in text and "另有 2 条超阈值" in text
 
 
+def test_format_message_puts_robot_keyword_before_dynamic_content():
+    single = item("单条动态标题", 91, url="https://news.example/single")
+    batch = [
+        item("批量动态标题一", 92, url="https://news.example/batch-one"),
+        item("批量动态标题二", 90, url="https://news.example/batch-two"),
+    ]
+
+    for rows, dynamic_values in (
+        ([single], (single["title"], single["url"])),
+        (batch, tuple(value for row in batch for value in (row["title"], row["url"]))),
+    ):
+        text = format_message(rows, NOW)
+        assert "降噪" in text
+        assert all(text.index("降噪") < text.index(value) for value in dynamic_values)
+
+
 def test_quiet_hours_hold_then_morning_catchup_with_detected_note():
     with TemporaryDirectory() as tmp:
         path = seeded(tmp, [])

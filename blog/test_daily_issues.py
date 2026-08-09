@@ -623,7 +623,10 @@ def test_missing_current_with_valid_revision_stays_readable_and_date_reserved():
 
         next_issue = store.publish(
             "2026-07-12",
-            [topic()],
+            [topic(
+                topic_id="topic-next",
+                url="https://official.ai/next-release",
+            )],
             [],
             now=datetime.fromisoformat("2026-07-12T09:00:00-07:00"),
         )
@@ -791,7 +794,10 @@ def test_issue_number_advances_only_for_new_dates_and_latest_sorts_by_date():
         assert store.next_issue_number() == 2
         second = store.publish(
             "2026-07-12",
-            [topic()],
+            [topic(
+                topic_id="topic-next",
+                url="https://official.ai/next-release",
+            )],
             [],
             now=datetime.fromisoformat("2026-07-12T09:00:00-07:00"),
         )

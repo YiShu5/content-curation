@@ -11,6 +11,48 @@ from daily_issues import DAILY_TEXT_LIMITS
 EDITABLE_FIELDS = {"title", "what_happened", "discussion_focus", "why_ranked", "category", "missing_angle"}
 
 
+def _priority_topic_ids(draft, key, *, optional=True):
+    if key not in draft:
+        return None if optional else []
+    values = draft.get(key)
+    if not isinstance(values, list) or not values:
+        raise ValueError("今日候选 P0 数据结构异常")
+    result = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, str) or not value.strip():
+            raise ValueError("今日候选 P0 数据结构异常")
+        topic_id = value.strip()
+        if topic_id in result:
+            raise ValueError("今日候选 P0 数据结构异常")
+        result.append(topic_id)
+    return result
+
+
+def _validate_priority_metadata(draft):
+    required = _priority_topic_ids(draft, "required_priority_topic_ids")
+    omissions = _priority_topic_ids(draft, "priority_omissions")
+    if required is not None and len(required) > 3:
+        raise ValueError("今日候选 P0 数据结构异常")
+    if omissions is not None and required is None:
+        raise ValueError("今日候选 P0 数据结构异常")
+    if omissions is not None and not set(omissions).issubset(set(required or [])):
+        raise ValueError("今日候选 P0 数据结构异常")
+    if required is not None or omissions is not None:
+        pool_ids = []
+        for group in ("topics", "candidates", "attention"):
+            for topic in draft.get(group) or []:
+                if not isinstance(topic, dict):
+                    continue
+                topic_id = str(topic.get("topic_id") or "").strip()
+                if topic_id:
+                    pool_ids.append(topic_id)
+        if len(pool_ids) != len(set(pool_ids)):
+            raise ValueError("今日候选 P0 数据结构异常")
+        if required is not None and not set(required).issubset(set(pool_ids)):
+            raise ValueError("今日候选 P0 数据结构异常")
+    return required or [], omissions or []
+
+
 def trusted_draft(cache, *, expected_date):
     freshness = (cache or {}).get("freshness") or {}
     if freshness.get("status") != "fresh":
@@ -22,7 +64,22 @@ def trusted_draft(cache, *, expected_date):
         raise ValueError("候选不是今日生成，请先重新生成今日信号")
     if any(not isinstance(draft.get(key), list) for key in ("topics", "candidates", "attention")):
         raise ValueError("今日候选数据结构异常")
+    _validate_priority_metadata(draft)
     return deepcopy(draft)
+
+
+def validate_first_publish_priority(draft, selected_topics):
+    """首发共享不变量：不能带未解决遗漏，也不能手动漏掉必选 P0。"""
+    required, omissions = _validate_priority_metadata(draft or {})
+    if omissions:
+        raise ValueError("P0 决策事件仍有未解决遗漏：" + ", ".join(omissions))
+    selected_ids = {
+        str(topic.get("topic_id") or "").strip()
+        for topic in (selected_topics or []) if isinstance(topic, dict)
+    }
+    missing = [topic_id for topic_id in required if topic_id not in selected_ids]
+    if missing:
+        raise ValueError("P0 决策事件未进入首发：" + ", ".join(missing))
 
 
 def _merge_trusted_sources(base_topic, current_topic=None):

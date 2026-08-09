@@ -2,12 +2,30 @@
 
 import hashlib
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from daily_issues import DAILY_TEXT_LIMITS
 
 
 DROP_QUERY_KEYS = {"fbclid", "gclid", "ref", "source"}
+
+
+def _normalize_url_path(path):
+    """RFC 3986 dot-segment 消解，并拒绝编码后的隐式路径分隔符。"""
+    segments = []
+    for segment in str(path or "/").split("/"):
+        decoded = unquote(segment)
+        if "/" in decoded or "\\" in decoded:
+            return ""
+        if decoded == ".":
+            continue
+        if decoded == "..":
+            if segments and segments[-1] != "":
+                segments.pop()
+            continue
+        segments.append(segment)
+    normalized = "/".join(segments)
+    return normalized or "/"
 
 
 def _safe_int(value, default=0):
@@ -32,16 +50,34 @@ def _one_sentence(value):
 
 
 def canonicalize_url(value):
-    parsed = urlsplit(str(value or "").strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        raw_host = (parsed.hostname or "").translate(str.maketrans({
+            "。": ".", "．": ".", "｡": ".",
+        }))
+        host = raw_host.encode("idna").decode("ascii").lower().rstrip(".")
+        port = parsed.port
+    except (UnicodeError, ValueError):
         return ""
-    host = parsed.netloc.lower().removeprefix("www.")
+    host = host.removeprefix("www.")
+    if not host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    path = _normalize_url_path(parsed.path)
+    if not path:
+        return ""
     query = [
         (key, val) for key, val in parse_qsl(parsed.query, keep_blank_values=True)
         if not key.lower().startswith("utm_") and key.lower() not in DROP_QUERY_KEYS
     ]
     return urlunsplit((
-        parsed.scheme.lower(), host, parsed.path.rstrip("/") or "/",
+        parsed.scheme.lower(), netloc, path.rstrip("/") or "/",
         urlencode(query), "",
     ))
 
@@ -140,6 +176,18 @@ def _topic_id(sources):
     return "topic-" + digest
 
 
+def _private_source_item_map(items, normalized, members):
+    """仅供来源回退读取的 canonical URL→原始条目映射，绝不进入草稿。"""
+    by_canonical = {}
+    for idx in members:
+        source = normalized[idx]
+        if source is not None:
+            by_canonical.setdefault(source["canonical_url"], dict(items[idx]))
+    # 公开 sources 会按机构去重；这份私有映射必须保留每个 URL，
+    # 否则错聚类会在服务端按 exact event 拆分之前就吞掉真实发布。
+    return by_canonical
+
+
 def build_clusters(items, raw_clusters):
     items = list(items or [])
     normalized = [normalize_source_item(item) for item in items]
@@ -173,6 +221,9 @@ def build_clusters(items, raw_clusters):
                 "member_indices": members,
                 "sources": sources,
                 "primary_item": primary_item,
+                "_source_items": _private_source_item_map(
+                    items, normalized, members,
+                ),
             })
     for idx, source in enumerate(normalized):
         if idx not in claimed and source:
@@ -181,6 +232,9 @@ def build_clusters(items, raw_clusters):
                 "member_indices": [idx],
                 "sources": [source],
                 "primary_item": items[idx],
+                "_source_items": {
+                    source["canonical_url"]: dict(items[idx]),
+                },
             })
     return clusters
 
@@ -262,10 +316,9 @@ def _base_topic(cluster):
 def normalize_editor_topic(raw, clusters, rank):
     if not isinstance(raw, dict):
         return None
-    try:
-        cluster_index = int(raw.get("cluster_index"))
-    except (TypeError, ValueError):
+    if type(raw.get("cluster_index")) is not int:
         return None
+    cluster_index = raw["cluster_index"]
     if not 1 <= cluster_index <= len(clusters or []):
         return None
     cluster = clusters[cluster_index - 1]
@@ -327,20 +380,26 @@ def build_daily_draft(
     generated_at,
     window_hours,
     max_topics=3,
+    required_cluster_indices=None,
 ):
     clusters = [cluster for cluster in (clusters or []) if isinstance(cluster, dict)]
     raw_topics = (editor_payload or {}).get("topics") if isinstance(editor_payload, dict) else []
     raw_topics = raw_topics if isinstance(raw_topics, list) else []
     topic_limit = min(3, max(0, _safe_int(max_topics, 3)))
-    topics = []
+    required_indices = []
+    for value in required_cluster_indices or []:
+        if isinstance(value, bool) or not isinstance(value, int):
+            continue
+        if 1 <= value <= len(clusters) and value not in required_indices:
+            required_indices.append(value)
+
+    normalized_topics = []
     used_cluster_indices = set()
     used_topic_ids = set()
     selected_source_keys = set()
 
     for raw in raw_topics:
-        if len(topics) >= topic_limit:
-            break
-        normalized = normalize_editor_topic(raw, clusters, len(topics) + 1)
+        normalized = normalize_editor_topic(raw, clusters, len(normalized_topics) + 1)
         if normalized is None:
             continue
         cluster_index = normalized["cluster_index"]
@@ -352,11 +411,34 @@ def build_daily_draft(
             or source_keys & selected_source_keys
         ):
             continue
-        normalized["rank"] = len(topics) + 1
-        topics.append(normalized)
+        normalized_topics.append(normalized)
         used_cluster_indices.add(cluster_index)
         used_topic_ids.add(topic_id)
         selected_source_keys.update(source_keys)
+
+    by_cluster_index = {
+        topic["cluster_index"]: topic for topic in normalized_topics
+    }
+    required_topics = [
+        by_cluster_index[index]
+        for index in required_indices if index in by_cluster_index
+    ]
+    required_set = set(required_indices)
+    ordered_topics = required_topics + [
+        topic for topic in normalized_topics
+        if topic["cluster_index"] not in required_set
+    ]
+    topics = ordered_topics[:topic_limit]
+    for rank, topic in enumerate(topics, 1):
+        topic["rank"] = rank
+
+    # Candidate membership depends on the final (possibly capped) selection,
+    # not every valid row the untrusted editor happened to emit.
+    used_cluster_indices = {topic["cluster_index"] for topic in topics}
+    used_topic_ids = {topic["topic_id"] for topic in topics}
+    selected_source_keys = set().union(
+        *(topic_source_keys(topic) for topic in topics)
+    ) if topics else set()
 
     candidates = []
     candidate_ids = set()
@@ -398,7 +480,7 @@ def build_daily_draft(
     )
     if not isinstance(raw_main_line, str):
         raw_main_line = ""  # LLM 形状漂移（列表/字典）按空丢弃，否则 repr 垃圾会直达自动发布
-    return {
+    draft = {
         "schema_version": 1,
         "draft_date": str(draft_date or ""),
         "generated_at": str(generated_at or ""),
@@ -414,6 +496,18 @@ def build_daily_draft(
             "clustered_topics": len(clusters),
         },
     }
+    required_topic_ids = [
+        str(clusters[index - 1].get("topic_id") or "")
+        for index in required_indices
+        if str(clusters[index - 1].get("topic_id") or "")
+    ]
+    if required_topic_ids:
+        draft["required_priority_topic_ids"] = required_topic_ids
+        selected_ids = {str(topic.get("topic_id") or "") for topic in topics}
+        omissions = [topic_id for topic_id in required_topic_ids if topic_id not in selected_ids]
+        if omissions:
+            draft["priority_omissions"] = omissions
+    return draft
 
 
 def _attention_priority(topic):

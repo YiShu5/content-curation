@@ -63,10 +63,10 @@ def attention(title="正在升温的讨论"):
     return row
 
 
-def publish_fixture(store, issue_date, title):
+def publish_fixture(store, issue_date, title, *, topic_id=None):
     return store.publish(
         issue_date,
-        [topic(title)],
+        [topic(title, topic_id=topic_id or f"topic-{issue_date}")],
         [attention()],
         now=datetime.fromisoformat(f"{issue_date}T09:00:00-07:00"),
     )
@@ -92,7 +92,8 @@ def issue_client(now="2026-07-11T09:00:00-07:00"):
     old_config = {
         key: app.config.get(key)
         for key in (
-            "DAILY_ISSUES_DIR", "PUBLIC_BASE_URL", "BLOG_TIMEZONE", "TESTING",
+            "DAILY_ISSUES_DIR", "PUBLIC_BASE_URL", "BLOG_TIMEZONE",
+            "TOPIC_OVERRIDES_PATH", "TESTING",
             "COGNITION_CARD_DIR",
         )
     }
@@ -104,6 +105,7 @@ def issue_client(now="2026-07-11T09:00:00-07:00"):
                 DAILY_ISSUES_DIR=str(root / "daily-issues"),
                 PUBLIC_BASE_URL="https://noise.example",
                 BLOG_TIMEZONE="America/Los_Angeles",
+                TOPIC_OVERRIDES_PATH=str(root / "topic-overrides.json"),
                 TESTING=True,
                 COGNITION_CARD_DIR=str(root / "cognition-cards"),
             )
@@ -374,6 +376,58 @@ def test_cognition_card_concurrent_first_requests_render_once():
                 statuses = list(pool.map(fetch_card, range(2)))
     assert statuses == [200, 200]
     assert len(calls) == 1
+
+
+def test_topic_timeline_is_exact_newest_first_and_unknown_is_404():
+    with issue_client(now="2026-07-12T09:00:00-07:00") as (client, store, _):
+        publish_fixture(store, "2026-07-09", "第一次变化", topic_id="topic-1")
+        store.publish(
+            "2026-07-10",
+            [topic("第二次变化", topic_id="topic-other")],
+            [],
+            now=datetime.fromisoformat("2026-07-10T09:00:00-07:00"),
+        )
+        publish_fixture(store, "2026-07-11", "第二次变化", topic_id="topic-1")
+
+        response = client.get("/topic/topic-1")
+        html = response.get_data(as_text=True)
+        unknown = client.get("/topic/topic-missing")
+
+    assert response.status_code == 200
+    assert html.index("2026.07.11") < html.index("2026.07.09")
+    assert "2 次记录" in html
+    assert "2026.07.10" not in html
+    assert unknown.status_code == 404
+
+
+def test_topic_timeline_applies_only_explicit_historical_overrides():
+    with issue_client(now="2026-08-01T09:00:00-07:00") as (client, store, root):
+        store.publish(
+            "2026-07-25", [topic("同一事件的早期报道", topic_id="topic-old")], [],
+            now=datetime.fromisoformat("2026-07-25T09:00:00-07:00"),
+        )
+        store.publish(
+            "2026-07-31", [topic("同一事件的新进展", topic_id="topic-new")], [],
+            now=datetime.fromisoformat("2026-07-31T09:00:00-07:00"),
+        )
+        store.publish(
+            "2026-07-30", [topic("同一事件的新进展", topic_id="topic-similar")], [],
+            now=datetime.fromisoformat("2026-07-30T09:00:00-07:00"),
+        )
+        Path(app.config["TOPIC_OVERRIDES_PATH"]).write_text(json.dumps({
+            "version": 1,
+            "overrides": {
+                "2026-07-25:topic-old": "topic-confirmed-event",
+                "2026-07-31:topic-new": "topic-confirmed-event",
+            },
+        }), encoding="utf-8")
+
+        response = client.get("/topic/topic-confirmed-event")
+        html = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert html.index("2026.07.31") < html.index("2026.07.25")
+    assert "2026.07.30" not in html
 
 
 if __name__ == "__main__":

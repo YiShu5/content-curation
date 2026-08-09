@@ -1,8 +1,4 @@
-{% set verdict_colors = {'必读':'#EF4444','强烈推荐':'#F59E0B','推荐':'#10B981','一般':'#9CA3AF','可跳过':'#CBD5E1'} %}
-{% set scores = r.scores or {} %}
-{% set insight_score = scores.insight.score if scores.insight else 0 %}
-{% set source_score = scores.source.score if scores.source else 0 %}
-{% set story_score = scores.storytelling.score if scores.storytelling else 0 %}
+{% set ai_verdict = score_verdict_label(r.score_verdict) %}
 {% set source_label = r.platform or '深度库' %}
 {% set preview = r.summary | strip_md %}
 
@@ -13,15 +9,15 @@
          data-href="/article/{{ r.id }}"
          data-card-title="{{ r.title }}"
          data-topic="{{ r.topic or '' }}"
-         data-verdict="{{ r.score_verdict or '' }}">
+         data-verdict="{{ ai_verdict }}">
     <div class="card-cover">
         {% if r.cover_url %}
         <img src="{{ r.cover_url }}" alt="{{ r.title }}" loading="lazy">
         {% else %}
         <div class="card-cover-placeholder"></div>
         {% endif %}
-        {% if r.score is defined %}
-        <span class="card-score" title="语义相关度">{{ r.score }}%</span>
+        {% if r.similarity_pct is defined %}
+        <span class="card-score" title="搜索语义相似度">{{ r.similarity_pct }}% 相似</span>
         {% endif %}
         <div class="card-cover-badges">
             {% if r.creator %}
@@ -51,8 +47,8 @@
         <h2 class="card-title">{{ r.title }}</h2>
 
         <div class="card-tags">
-            {% if r.score_verdict %}
-            <span class="tag tag-verdict" style="--verdict-color: {{ verdict_colors.get(r.score_verdict, '#9CA3AF') }}">{{ r.score_verdict }}</span>
+            {% if ai_verdict %}
+            <span class="tag tag-verdict">AI 初评 · {{ ai_verdict }}</span>
             {% endif %}
             {% if r.topic %}
             <span class="tag tag-topic">{{ r.topic }}</span>
@@ -61,21 +57,6 @@
             <span class="tag tag-guest">嘉宾 {{ r.guests.split('、') | select | list | length }}</span>
             {% endif %}
         </div>
-
-        {% if r.score_total is not none %}
-        <div class="card-score-bars" aria-label="内容评分">
-            <span class="card-score-total">{{ r.score_total }}<small>分</small></span>
-            <span class="score-mini score-insight" style="--pct: {{ (insight_score / 50 * 100)|round(0) }}%">
-                <span>洞察</span><i><b></b></i><em>{{ insight_score }}</em>
-            </span>
-            <span class="score-mini score-source" style="--pct: {{ (source_score / 25 * 100)|round(0) }}%">
-                <span>信源</span><i><b></b></i><em>{{ source_score }}</em>
-            </span>
-            <span class="score-mini score-story" style="--pct: {{ (story_score / 25 * 100)|round(0) }}%">
-                <span>可读</span><i><b></b></i><em>{{ story_score }}</em>
-            </span>
-        </div>
-        {% endif %}
 
         {% if preview %}
         <div class="card-insight">

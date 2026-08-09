@@ -25,9 +25,12 @@
     <summary>查看依据</summary>
     <ul>
       {% for source in topic.sources %}
-      <li>{% if source.verification_status == 'unavailable' %}<span>{{ source.publisher }} · {{ source.title }}（来源暂不可访问）</span>{% else %}<a href="{{ source.canonical_url }}" target="_blank" rel="noopener">{{ source.publisher }} · {{ source.title }}</a>{% if source.verification_status != 'readable' %}<span class="daily-source-unverified">（未核验）</span>{% endif %}{% endif %}</li>
+      <li>{% if source.verification_status == 'unavailable' %}<span>{{ source.publisher }} · {{ source.title }}（来源暂不可访问）</span>{% else %}<a href="{{ source.canonical_url }}" target="_blank" rel="noopener noreferrer">{{ source.publisher }} · {{ source.title }}</a>{% if source.verification_status != 'readable' %}<span class="daily-source-unverified">（未核验）</span>{% endif %}{% endif %}</li>
       {% endfor %}
     </ul>
   </details>
   {% endif %}
+  <a class="daily-timeline-link" href="{{ url_for('topic_timeline', topic_id=topic.topic_id) }}">
+    查看话题时间线{% if topic.timeline_count %} · {{ topic.timeline_count }} 次更新{% endif %} →
+  </a>
 </article>

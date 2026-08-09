@@ -23,20 +23,32 @@ def test_topics_include_ai_frontier_and_unknown_falls_back():
 
 
 def test_score_dimensions_are_current_three_axis():
-    summary = [
-        {key: dimension[key] for key in ("key", "label", "max")}
-        for dimension in schema.SCORE_DIMENSIONS
+    projected = [
+        {key: row[key] for key in ("key", "label", "max")}
+        for row in schema.SCORE_DIMENSIONS
     ]
-    assert summary == [
+    assert projected == [
         {"key": "insight", "label": "洞察原创", "max": 50},
         {"key": "source", "label": "信源质量", "max": 25},
         {"key": "storytelling", "label": "故事可读", "max": 25},
     ]
-    assert all(dimension.get("rubric") for dimension in schema.SCORE_DIMENSIONS)
+    assert all(len(row.get("rubric") or []) >= 4 for row in schema.SCORE_DIMENSIONS)
     print("✓ score dimensions schema")
+
+
+def test_score_verdict_labels_and_order_come_from_product_schema():
+    assert schema.SCORE_VERDICTS == (
+        "必读", "强烈推荐", "推荐", "一般", "可跳过",
+    )
+    assert schema.normalize_score_verdict("强烈推荐") == "强烈推荐"
+    assert schema.normalize_score_verdict(" 推荐 ") == "推荐"
+    assert schema.normalize_score_verdict("超级推荐") == ""
+    assert schema.normalize_score_verdict(None) == ""
+    print("✓ score verdict schema")
 
 
 if __name__ == "__main__":
     test_topics_include_ai_frontier_and_unknown_falls_back()
     test_score_dimensions_are_current_three_axis()
+    test_score_verdict_labels_and_order_come_from_product_schema()
     print("\n全部通过 ✅")

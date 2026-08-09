@@ -1064,8 +1064,11 @@ a { color: inherit; text-decoration: none; }
     .hero { padding: 40px 20px 28px; }
     .hero-title { font-size: 36px; }
     .card-title { font-size: 15px; }
-    .d-hero { height: 40vh; min-height: 220px; }
-    .d-hero-title { font-size: 20px; }
+    .d-hero { width: 100%; margin-left: 0; height: 40vh; min-height: 220px; }
+    .d-hero-title { font-size: 20px; overflow-wrap: anywhere; }
+    .d-hero-info { min-width: 0; }
+    .d-hero-info span,
+    .d-hero-link { max-width: 100%; overflow-wrap: anywhere; }
     .d-prose { font-size: 15px; }
     .d-bar-row { grid-template-columns: 78px 1fr 40px; }
 }
@@ -1821,6 +1824,24 @@ body { background: #F6F4F0; }   /* 暖灰底，降噪感 */
 /* ── 右侧内容区 ── */
 .home-main { flex: 1; min-width: 0; }
 .home-main .signals { margin-left: 0; margin-right: 0; }
+.library-scope-tabs {
+    display: flex;
+    gap: 8px;
+    margin: 0 0 16px;
+}
+.library-scope-tabs a {
+    border: 1px solid var(--border, #d9d6d0);
+    border-radius: 999px;
+    color: inherit;
+    padding: 7px 12px;
+    text-decoration: none;
+}
+.library-scope-tabs a[aria-current="page"] {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    color: #fff;
+}
+.library-scope-tabs span { font-variant-numeric: tabular-nums; }
 .home-main .card-grid {
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
     padding: 8px 0 80px;
@@ -1885,6 +1906,10 @@ body { background: #F6F4F0; }   /* 暖灰底，降噪感 */
     max-width: 380px;
     opacity: 1;
     pointer-events: auto;
+}
+.pocket-panel:focus-within {
+    border-color: var(--line-blue);
+    box-shadow: 0 0 0 3px rgba(36, 86, 214, .18), var(--shadow-md);
 }
 .pocket-panel input {
     border: none;
@@ -1991,6 +2016,7 @@ body { background: #F6F4F0; }   /* 暖灰底，降噪感 */
 .d-verdict-badge {
     font-size: 19px; font-weight: 800; color: #fff;
     padding: 5px 16px; border-radius: 999px; white-space: nowrap;
+    background: var(--brand-blue-deep);
 }
 .d-verdict-score {
     margin-left: auto; font-size: 32px; font-weight: 900;
@@ -2009,6 +2035,54 @@ body { background: #F6F4F0; }   /* 暖灰底，降噪感 */
 }
 .d-verdict-dims i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
 .d-verdict-dims small { color: var(--text-muted); opacity: .7; }
+
+.d-provenance {
+    margin: 18px 0 24px;
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--card-bg);
+}
+.d-provenance .d-section-title { margin: 0 0 14px; }
+.d-provenance-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 20px;
+    margin: 0;
+}
+.d-provenance-item { min-width: 0; }
+.d-provenance-item dt {
+    margin-bottom: 3px;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 700;
+}
+.d-provenance-item dd {
+    margin: 0;
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+.d-provenance-statuses {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+}
+.d-provenance-statuses p {
+    margin: 0;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--text-secondary);
+    background: var(--bg);
+    font-size: 12px;
+    line-height: 1.4;
+}
+@media (max-width: 640px) {
+    .d-provenance-list { grid-template-columns: 1fr; }
+}
 
 
 /* ══════════ 可读性增强（提高对比度 + 放大正文）══════════ */
@@ -2631,8 +2705,16 @@ body { background: #F6F4F0; }   /* 暖灰底，降噪感 */
 }
 
 .tag-verdict {
-    color: #fff;
-    background: var(--verdict-color);
+    color: var(--brand-blue-deep);
+    background: #EEF4FF;
+    border-color: rgba(37,99,235,.22);
+}
+
+.ai-rating-disclaimer {
+    margin: 10px 0 14px;
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1.6;
 }
 
 .card-score-bars {

@@ -17,13 +17,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 # 经 app 导入以复用 config/.env 加载与 _selected_attention，
 # 保证自动发布与手动发布走同一条代码路径
-from app import app, _selected_attention  # noqa: E402
+from app import app, _issue_store, _selected_attention  # noqa: E402
 import daily_editor  # noqa: E402
 import today_signal  # noqa: E402
 from daily_issues import (  # noqa: E402
     DailyIssueConflict,
     DailyIssueCorrupt,
-    DailyIssueStore,
     DailyIssueValidationError,
 )
 
@@ -37,11 +36,22 @@ def auto_publish(*, cache, store, editor_log, now):
         draft = daily_editor.trusted_draft(cache or {}, expected_date=today)
     except ValueError as exc:
         return 1, f"今日草稿不可用，不发布：{exc}"
+    if draft.get("priority_omissions"):
+        try:
+            daily_editor.validate_first_publish_priority(draft, [])
+        except ValueError as exc:
+            return 1, f"发布被 P0 优先级闸门拦下：{exc}"
     topics = draft.get("topics") or []
+    selected = []
+    if topics:
+        rows = [{"topic_id": row["topic_id"]} for row in topics[:3]]
+        selected = daily_editor.apply_selection(draft, rows)
+    try:
+        daily_editor.validate_first_publish_priority(draft, selected)
+    except ValueError as exc:
+        return 1, f"发布被 P0 优先级闸门拦下：{exc}"
     if not topics:
         return 0, f"{today} 无达标主题，宁缺毋滥，不发布"
-    rows = [{"topic_id": row["topic_id"]} for row in topics[:3]]
-    selected = daily_editor.apply_selection(draft, rows)
     attention = _selected_attention(draft, selected)
     main_line = str(draft.get("main_line") or "").strip()
     issue = store.publish(today, selected, attention, main_line=main_line, now=now)
@@ -65,9 +75,7 @@ def auto_publish(*, cache, store, editor_log, now):
 
 def main():
     now = datetime.now(ZoneInfo(app.config["BLOG_TIMEZONE"]))
-    store = DailyIssueStore(
-        Path(app.config["DAILY_ISSUES_DIR"]), app.config["BLOG_TIMEZONE"]
-    )
+    store = _issue_store()
     cache = today_signal.read_signal_cache() or {}
     try:
         code, message = auto_publish(

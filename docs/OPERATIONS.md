@@ -57,6 +57,17 @@
 | `MATERIALS_TOP_N` / `MATERIALS_POSTERS` | 素材盘每源条数（默认 5）/ 热点板图开关（默认开） | |
 | `DEPLOY_SSH_HOST` / `DEPLOY_REMOTE_DIR` | deploy-content.sh 的目标 | 本地机器配置 |
 
+## YouTube 内容补全前置条件
+
+启用 YouTube 内容补全前，生产环境的项目根目录必须已有根 Python 环境里的
+`.venv/bin/yt-dlp`。不要用系统全局的 `yt-dlp` 替代；缺少该二进制时先不要启用该链路。
+
+以下健康检查只读取版本信息，不会安装软件或修改生产状态：
+
+```bash
+test -x .venv/bin/yt-dlp && .venv/bin/yt-dlp --version
+```
+
 ## 每日简报自动发布（run.sh daily-brief）
 
 流程：`signals`（拉 AI HOT → DeepSeek 聚类 → 逐条抓原文核验 → 主编选 ≤3 条草稿）

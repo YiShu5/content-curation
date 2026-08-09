@@ -9,7 +9,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 
 class DailyIssueError(RuntimeError):
@@ -44,6 +44,18 @@ DAILY_TEXT_LIMITS = {
 
 
 _STORE_LOCK = threading.RLock()
+
+_NOVELTY_TRACKING_QUERY_KEYS = {
+    "fbclid",
+    "gclid",
+    "msclkid",
+    "mc_cid",
+    "mc_eid",
+}
+_NOVELTY_ASCII_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_NOVELTY_MAX_NESTED_DECODE_DEPTH = 8
 
 _TOPIC_FIELDS = (
     "topic_id",
@@ -117,6 +129,224 @@ def validate_issue_date(value: str) -> str:
     return normalized
 
 
+def _normalize_novelty_percent_escapes(segment):
+    """Decode ASCII unreserved bytes and uppercase every other valid escape."""
+    value = str(segment or "")
+    result = []
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char != "%":
+            result.append(char)
+            index += 1
+            continue
+        if (
+            index + 2 >= len(value)
+            or not re.fullmatch(r"[0-9A-Fa-f]{2}", value[index + 1:index + 3])
+        ):
+            return None
+        byte = int(value[index + 1:index + 3], 16)
+        decoded = chr(byte)
+        result.append(
+            decoded
+            if decoded in _NOVELTY_ASCII_UNRESERVED
+            else f"%{byte:02X}"
+        )
+        index += 3
+    return "".join(result)
+
+
+def _nested_percent_escape_state(value):
+    """Return whether another escape exists, or None for escape-shaped junk."""
+    value = str(value or "")
+    has_escape = False
+    index = 0
+    while index < len(value):
+        if value[index] != "%":
+            index += 1
+            continue
+        if (
+            index + 2 < len(value)
+            and re.fullmatch(r"[0-9A-Fa-f]{2}", value[index + 1:index + 3])
+        ):
+            has_escape = True
+            index += 3
+            continue
+        # Decoded literal percentages are valid alone, at the end of a word or
+        # number, or before whitespace/punctuation such as `% off`. If an
+        # ASCII alphanumeric follows, it must have matched the valid `%HH`
+        # branch above; otherwise fail closed regardless of prefix or length.
+        remainder = value[index + 1:]
+        if not remainder:
+            index += 1
+            continue
+        if remainder[0].isascii() and remainder[0].isalnum():
+            return None
+        index += 1
+    return has_escape
+
+
+def _nested_query_text_is_safe(value):
+    current = str(value or "")
+    for depth in range(_NOVELTY_MAX_NESTED_DECODE_DEPTH + 1):
+        state = _nested_percent_escape_state(current)
+        if state is None:
+            return False
+        if not state:
+            return True
+        if depth >= _NOVELTY_MAX_NESTED_DECODE_DEPTH:
+            return False
+        try:
+            decoded = unquote(current, errors="strict")
+        except UnicodeDecodeError:
+            return False
+        if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
+            return False
+        current = decoded
+    return False
+
+
+def _normalize_novelty_query_component(component):
+    """Normalize a raw query component without changing reserved semantics."""
+    normalized = _normalize_novelty_percent_escapes(component)
+    if normalized is None or not _nested_query_text_is_safe(normalized):
+        return None
+    return normalized
+
+
+def _normalize_novelty_query(query):
+    """Normalize raw query pairs while preserving their evidence identity."""
+    raw_query = str(query or "")
+    if not raw_query:
+        return ""
+    result = []
+    for raw_pair in raw_query.split("&"):
+        raw_key, separator, raw_value = raw_pair.partition("=")
+        key = _normalize_novelty_query_component(raw_key)
+        value = _normalize_novelty_query_component(raw_value)
+        if key is None or value is None:
+            return None
+        tracking_key = key.lower()
+        if (
+            tracking_key.startswith("utm_")
+            or tracking_key in _NOVELTY_TRACKING_QUERY_KEYS
+        ):
+            continue
+        result.append(key + (separator + value if separator else ""))
+    return "&".join(result)
+
+
+def _novelty_path_segment_kind(segment):
+    """Return dot/dot-dot/normal, or None for an ambiguous unsafe segment."""
+    current = str(segment or "")
+    if "\\" in current or any(
+        ord(char) < 32 or ord(char) == 127 for char in current
+    ):
+        return None
+    # Decode only to detect hidden separators, controls, and dot segments. The
+    # original segment remains the identity for every other reserved value.
+    for depth in range(_NOVELTY_MAX_NESTED_DECODE_DEPTH + 1):
+        if current in {".", ".."}:
+            return current
+        if depth == 0:
+            if _normalize_novelty_percent_escapes(current) is None:
+                return None
+            has_escape = bool(re.search(r"%[0-9A-Fa-f]{2}", current))
+        else:
+            has_escape = _nested_percent_escape_state(current)
+            if has_escape is None:
+                return None
+        if not has_escape:
+            return "normal"
+        if depth >= _NOVELTY_MAX_NESTED_DECODE_DEPTH:
+            return None
+        try:
+            decoded = unquote(current, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if decoded == current:
+            return "normal"
+        if (
+            "/" in decoded
+            or "\\" in decoded
+            or any(ord(char) < 32 or ord(char) == 127 for char in decoded)
+        ):
+            return None
+        current = decoded
+    return None
+
+
+def _normalize_novelty_path(path):
+    raw = str(path or "/")
+    if "\\" in raw or any(
+        ord(char) < 32 or ord(char) == 127 for char in raw
+    ):
+        return ""
+    absolute = raw.startswith("/")
+    segments = raw.split("/")
+    if absolute:
+        segments = segments[1:]
+    result = []
+    for segment in segments:
+        kind = _novelty_path_segment_kind(segment)
+        if kind is None:
+            return ""
+        if kind == ".":
+            continue
+        if kind == "..":
+            if result:
+                result.pop()
+            continue
+        normalized_segment = _normalize_novelty_percent_escapes(segment)
+        if normalized_segment is None:
+            return ""
+        result.append(normalized_segment)
+    normalized = ("/" if absolute else "") + "/".join(result)
+    return normalized or "/"
+
+
+def _canonicalize_novelty_url(value):
+    """Normalize only identities that are provably equivalent for this gate.
+
+    In particular, ref/source/from are retained: providers sometimes use them
+    to name distinct release surfaces, so the broader ingestion canonicalizer
+    would be too lossy for a fail-closed publication decision.
+    """
+    supplied_value = str(value or "")
+    if "\\" in supplied_value or any(
+        ord(char) < 32 or ord(char) == 127 for char in supplied_value
+    ):
+        return ""
+    raw_value = supplied_value.strip()
+    try:
+        parsed = urlsplit(raw_value)
+        scheme = parsed.scheme.lower()
+        if scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        host = (parsed.hostname or "").encode("idna").decode("ascii")
+        host = host.lower().rstrip(".").removeprefix("www.")
+        port = parsed.port
+    except (UnicodeError, ValueError):
+        return ""
+    if not host:
+        return ""
+    if (scheme, port) in {("http", 80), ("https", 443)}:
+        port = None
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    query = _normalize_novelty_query(parsed.query)
+    if query is None:
+        return ""
+    path = _normalize_novelty_path(parsed.path)
+    if not path:
+        return ""
+    path = path.rstrip("/") or "/"
+    return urlunsplit((scheme, netloc, path, query, ""))
+
+
 def _atomic_write_json(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
@@ -150,9 +380,10 @@ def format_share_text(issue: dict, stable_url: str) -> str:
 
 
 class DailyIssueStore:
-    def __init__(self, root: Path, timezone_name: str):
+    def __init__(self, root: Path, timezone_name: str, *, topic_overrides=None):
         self.root = Path(root)
         self.timezone_name = timezone_name
+        self.topic_overrides = dict(topic_overrides or {})
 
     def _issue_path(self, issue_date):
         return self.root / f"{issue_date}.json"
@@ -561,6 +792,91 @@ class DailyIssueStore:
             issues = self.list_issues()
             return max((issue["issue_number"] for issue in issues), default=0) + 1
 
+    @staticmethod
+    def _lead_sources(topic):
+        sources = [
+            source for source in (topic or {}).get("sources", [])
+            if isinstance(source, dict)
+        ]
+        primary = [source for source in sources if source.get("is_primary") is True]
+        return primary or sources[:1]
+
+    @staticmethod
+    def _evidence_identities(source):
+        row = source if isinstance(source, dict) else {}
+        identities = set()
+        raw_url = _canonicalize_novelty_url(row.get("url"))
+        canonical_url = _canonicalize_novelty_url(row.get("canonical_url"))
+        if raw_url:
+            identities.add(f"url:{raw_url}")
+        # canonical_url is redundant derived data. Trust it only when it agrees
+        # with the explicit URL under this gate's conservative normalization;
+        # otherwise a forged or lossy value must not hide the raw identity.
+        if raw_url and canonical_url == raw_url:
+            identities.add(f"url:{canonical_url}")
+        source_id = str(row.get("source_id") or "").strip()
+        if source_id:
+            identities.add(f"id:{source_id}")
+        return identities
+
+    def _assert_cross_issue_novelty(self, issue_date, topics):
+        """Reject exact repeated lead evidence from the immediately prior issue."""
+        from judgment import canonical_topic_id
+
+        previous = next(
+            (
+                issue for issue in self.list_issues()
+                if str(issue.get("issue_date") or "") < issue_date
+            ),
+            None,
+        )
+        if previous is None:
+            return
+
+        previous_by_canonical = {}
+        previous_date = str(previous.get("issue_date") or "")
+        for row in previous.get("topics") or []:
+            if not isinstance(row, dict):
+                continue
+            canonical = canonical_topic_id(
+                previous_date, row, self.topic_overrides
+            )
+            if canonical:
+                previous_by_canonical.setdefault(canonical, []).append(row)
+
+        for row in topics or []:
+            canonical = canonical_topic_id(issue_date, row, self.topic_overrides)
+            prior_rows = previous_by_canonical.get(canonical, [])
+            if not canonical or not prior_rows:
+                continue
+
+            prior_lead_identities = set()
+            for prior in prior_rows:
+                for source in self._lead_sources(prior):
+                    prior_lead_identities.update(self._evidence_identities(source))
+
+            current_leads = self._lead_sources(row)
+            current_lead_identities = set()
+            for source in current_leads:
+                current_lead_identities.update(self._evidence_identities(source))
+            if prior_lead_identities & current_lead_identities:
+                raise DailyIssueValidationError(
+                    "跨期重复事件复用了上一期主证据"
+                )
+
+            has_new_readable_url = any(
+                source.get("verification_status") == "readable"
+                and any(
+                    identity.startswith("url:")
+                    for identity in self._evidence_identities(source)
+                )
+                for source in current_leads
+            )
+            if not has_new_readable_url:
+                raise DailyIssueValidationError(
+                    "同一事件需要新的可读主证据才能再次发布"
+                )
+
     def preview(self, issue_date, topics, attention, *, now, main_line="", editor_note=""):
         issue_date = validate_issue_date(issue_date)
         with _STORE_LOCK:
@@ -577,7 +893,7 @@ class DailyIssueStore:
                 revision = 1
                 published_at = stamp
                 previous_topics = None
-            return self._payload(
+            preview = self._payload(
                 issue_date,
                 topics,
                 attention,
@@ -590,6 +906,8 @@ class DailyIssueStore:
                 main_line=main_line,
                 editor_note=editor_note,
             )
+            self._assert_cross_issue_novelty(issue_date, preview["topics"])
+            return preview
 
     def publish(self, issue_date, topics, attention, *, now, main_line="", editor_note=""):
         issue_date = validate_issue_date(issue_date)
@@ -609,6 +927,7 @@ class DailyIssueStore:
                 main_line=main_line,
                 editor_note=editor_note,
             )
+            self._assert_cross_issue_novelty(issue_date, issue["topics"])
             _atomic_write_json(self._issue_path(issue_date), issue)
             return issue
 
@@ -641,6 +960,7 @@ class DailyIssueStore:
                 main_line=main_line,
                 editor_note=editor_note,
             )
+            self._assert_cross_issue_novelty(issue_date, revised["topics"])
             _atomic_write_json(
                 self._revision_path(issue_date, current["revision"]),
                 current,

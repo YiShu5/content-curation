@@ -57,7 +57,7 @@ def test_library_page_renders_grid():
         html = resp.get_data(as_text=True)
     assert resp.status_code == 200
     assert 'id="deep-library"' in html
-    assert "暂无内容" in html
+    assert "暂无已完成整理的内容" in html
     print("✓ library page renders grid")
 
 
@@ -94,6 +94,134 @@ def test_detail_related_prefers_cover_url():
         html = render_template("detail.html", article=article, related=related)
     assert 'src="/cover-local/archive-dir"' in html
     print("✓ detail related prefers cover_url")
+
+
+def test_detail_sanitizes_archive_markdown_and_source_links():
+    article = {
+        "id": "xss-record",
+        "title": "安全详情页",
+        "cover_url": "",
+        "topic": "AI 前沿",
+        "creator": "测试作者",
+        "pub_date": "2026-08-09",
+        "duration": 20,
+        "link": "javascript:alert(document.domain)",
+        "platform": "YouTube",
+        "score_total": None,
+        "score_verdict": "",
+        "guest_info": [],
+        "guests": "",
+        "key_quotes": ["<img src=x onerror=alert(1)> 金句"],
+        "core_ideas": ["<script>window.__core_pwned=1</script>"],
+        "summary_md": (
+            "## 安全标题\n\n"
+            "<script>window.__pwned=1</script>\n\n"
+            "**粗体结论**\n\n"
+            "- 列表项\n\n"
+            "> 引用内容\n\n"
+            "[click](javascript:alert(1))\n\n"
+            "[external](https://attacker.example/path)\n\n"
+            "![image](javascript:alert(2))\n\n"
+            "<a href=\"javascript:alert(3)\" onclick=\"alert(4)\">raw link</a>"
+        ),
+        "summary": "<script>window.__fallback_pwned=1</script>",
+        "why_watch": "<img src=x onerror=alert(5)>",
+        "key_insights": "<svg onload=alert(6)>",
+    }
+    with patch.object(
+        app_module, "load_archive_records", return_value=[article]
+    ), patch("embeddings.related", return_value=[]):
+        response = app.test_client().get("/article/xss-record")
+    html = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert "<script>window.__pwned=1</script>" not in html
+    assert "<script>window.__core_pwned=1</script>" not in html
+    assert 'href="javascript:' not in html
+    assert 'src="javascript:' not in html
+    assert 'href="https://attacker.example/path"' not in html
+    assert "javascript:alert(document.domain)" not in html
+    assert "d-hero-link" not in html
+    assert "查看原始内容" not in html
+    assert "&lt;script&gt;window.__pwned=1&lt;/script&gt;" in html
+    assert "&lt;img src=x onerror=alert(5)&gt;" in html
+    assert "&lt;img src=x onerror=alert(1)&gt; 金句" in html
+    assert "click" in html and "external" in html and "raw link" in html
+    assert "<h2>安全标题</h2>" in html
+    assert "<strong>粗体结论</strong>" in html
+    assert "<ul>" in html and "<li>列表项</li>" in html
+    assert "<blockquote>" in html and "<p>引用内容</p>" in html
+
+    fallback = dict(
+        article,
+        id="xss-fallback",
+        summary_md="",
+        summary="<script>window.__fallback_pwned=1</script>",
+    )
+    with patch.object(
+        app_module, "load_archive_records", return_value=[fallback]
+    ), patch("embeddings.related", return_value=[]):
+        fallback_html = app.test_client().get(
+            "/article/xss-fallback"
+        ).get_data(as_text=True)
+    assert "<script>window.__fallback_pwned=1</script>" not in fallback_html
+    assert "&lt;script&gt;window.__fallback_pwned=1&lt;/script&gt;" in fallback_html
+
+
+def test_detail_source_link_allows_only_external_http_urls():
+    article = {
+        "id": "source-link",
+        "title": "原文链接边界",
+        "cover_url": "",
+        "topic": "AI 前沿",
+        "creator": "测试作者",
+        "pub_date": "2026-08-09",
+        "duration": 20,
+        "platform": "YouTube",
+        "score_total": None,
+        "score_verdict": "",
+        "guest_info": [],
+        "guests": "",
+        "key_quotes": [],
+        "core_ideas": [],
+        "summary_md": "正文",
+        "summary": "正文",
+        "why_watch": "",
+        "key_insights": "",
+    }
+    for unsafe_link in (
+        "javascript:alert(document.domain)",
+        "//attacker.example/path",
+    ):
+        unsafe_article = dict(article, link=unsafe_link)
+        with patch.object(
+            app_module, "load_archive_records", return_value=[unsafe_article]
+        ), patch("embeddings.related", return_value=[]):
+            unsafe_html = app.test_client().get(
+                "/article/source-link"
+            ).get_data(as_text=True)
+        assert unsafe_link not in unsafe_html
+        assert "d-hero-link" not in unsafe_html
+        assert "查看原始内容" not in unsafe_html
+
+    safe_url = "https://example.com/original"
+    safe_article = dict(article, link=safe_url)
+    with patch.object(
+        app_module, "load_archive_records", return_value=[safe_article]
+    ), patch("embeddings.related", return_value=[]):
+        safe_html = app.test_client().get(
+            "/article/source-link"
+        ).get_data(as_text=True)
+
+    assert safe_html.count(f'href="{safe_url}"') == 2
+    assert (
+        f'href="{safe_url}" target="_blank" rel="noopener noreferrer" '
+        'class="d-hero-link"'
+    ) in safe_html
+    assert (
+        f'href="{safe_url}" target="_blank" rel="noopener noreferrer">'
+        '查看原始内容'
+    ) in safe_html
 
 
 def test_ingest_status_passes_through_record_id():
@@ -222,6 +350,8 @@ if __name__ == "__main__":
     test_homepage_is_brief_only_and_links_library()
     test_library_page_renders_grid()
     test_detail_related_prefers_cover_url()
+    test_detail_sanitizes_archive_markdown_and_source_links()
+    test_detail_source_link_allows_only_external_http_urls()
     test_ingest_status_passes_through_record_id()
     test_detail_quote_anchor()
     test_missing_attention_promote_does_not_write_positive_log()

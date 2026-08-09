@@ -16,7 +16,7 @@ data-track-item-id="{{ item_id or signal.item_id or '' }}"
         <div class="signal-deep-label">
             {% if l.quote %}你库里的相关金句{% else %}你库里的金句补充{% endif %}
         </div>
-        <a href="{{ article_url or l.deeplink }}"{% if not article_url %} target="_blank" rel="noopener"{% endif %} class="signal-link {% if l.quote %}signal-quote-link{% endif %}"
+        <a href="{{ article_url or l.deeplink }}"{% if not article_url %} target="_blank" rel="noopener noreferrer"{% endif %} class="signal-link {% if l.quote %}signal-quote-link{% endif %}"
            {{ track_attrs('open_local', signal, 'library', l.record_id) }}>
             {% if l.quote %}
             <span class="signal-quote-mark">“</span>
@@ -35,7 +35,7 @@ data-track-item-id="{{ item_id or signal.item_id or '' }}"
             {% if not article_url and l.ts %}<span class="signal-link-ts">从 {{ l.ts }} 看</span>{% endif %}
         </a>
         {% if article_url and l.deeplink %}
-        <a class="signal-link-origin" href="{{ l.deeplink }}" target="_blank" rel="noopener"
+        <a class="signal-link-origin" href="{{ l.deeplink }}" target="_blank" rel="noopener noreferrer"
            {{ track_attrs('open_origin', signal, 'library', l.record_id) }}>原片{% if l.ts %} {{ l.ts }}{% endif %} ↗</a>
         {% endif %}
     </div>
@@ -44,7 +44,7 @@ data-track-item-id="{{ item_id or signal.item_id or '' }}"
         <div class="signal-deep-label">库里缺这一块 · 外部补充 1 条</div>
         <div class="signal-suggest-card">
             <div class="signal-suggest-info">
-                <a class="signal-suggest-title" href="{{ signal.suggest.url }}" target="_blank" rel="noopener"
+                <a class="signal-suggest-title" href="{{ signal.suggest.url }}" target="_blank" rel="noopener noreferrer"
                    {{ track_attrs('watch_video', signal, 'youtube', signal.suggest.id) }}>
                     {{ signal.suggest.title }}
                 </a>
@@ -58,7 +58,7 @@ data-track-item-id="{{ item_id or signal.item_id or '' }}"
                 </div>
             </div>
             <div class="signal-suggest-actions">
-                <a class="signal-watch-link" href="{{ signal.suggest.url }}" target="_blank" rel="noopener"
+                <a class="signal-watch-link" href="{{ signal.suggest.url }}" target="_blank" rel="noopener noreferrer"
                    {{ track_attrs('watch_video', signal, 'youtube', signal.suggest.id) }}>先看视频 ↗</a>
                 <button class="signal-ingest-btn"
                         data-url="{{ signal.suggest.url }}"
@@ -148,7 +148,7 @@ data-track-item-id="{{ item_id or signal.item_id or '' }}"
                 <span>{{ a.buzz_label or '讨论度高' }}</span>
                 {% if a.source %}<span>{{ a.source }}</span>{% endif %}
             </div>
-            <a href="{{ a.url }}" target="_blank" rel="noopener" class="signal-attention-link"
+            <a href="{{ a.url }}" target="_blank" rel="noopener noreferrer" class="signal-attention-link"
                data-track-kind="open_attention"
                data-track-slot="attention"
                data-track-source="{{ a.source or 'aihot' }}"
@@ -185,7 +185,7 @@ data-track-item-id="{{ item_id or signal.item_id or '' }}"
             {% if breaking.verification_label %}<span class="signal-verified">{{ breaking.verification_label }}</span>{% endif %}
         </div>
         <div class="signal-news">
-            <a href="{{ breaking.url }}" target="_blank" rel="noopener" class="signal-news-title"
+            <a href="{{ breaking.url }}" target="_blank" rel="noopener noreferrer" class="signal-news-title"
                {{ track_attrs('open_breaking', breaking, 'aihot') }}>{{ breaking.title }}</a>
             {% if breaking.source %}<span class="signal-source">{{ breaking.source }}</span>{% endif %}
             {% if breaking.action %}<span class="signal-action">{{ breaking.action }}</span>{% endif %}
@@ -209,7 +209,7 @@ data-track-item-id="{{ item_id or signal.item_id or '' }}"
                 {% if s.verification_label %}<span class="signal-verified">{{ s.verification_label }}</span>{% endif %}
             </div>
             <div class="signal-news">
-                <a href="{{ s.url }}" target="_blank" rel="noopener" class="signal-news-title"
+                <a href="{{ s.url }}" target="_blank" rel="noopener noreferrer" class="signal-news-title"
                    {{ track_attrs('open_news', s, 'aihot') }}>{{ s.title }}</a>
                 {% if s.source %}<span class="signal-source">{{ s.source }}</span>{% endif %}
             </div>

@@ -5,29 +5,178 @@
 import hashlib
 import json
 import html
+import math
 import os
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from flask import Flask, render_template, abort, request, send_file, redirect, url_for
+from markupsafe import Markup
 
 import re as _re
 from urllib.parse import quote as _urlquote
+from library_scopes import (
+    ScopeConfigError,
+    duplicate_public_archive_ids,
+    is_public_completed,
+    inspect_archive_directory,
+    iter_archive_candidate_directories,
+    load_scope_config,
+)
 
 try:
     import markdown as _md_lib
-    def _render_markdown(text):
-        # Fix AI-generated double heading markers e.g. "### ### 子标题"
-        text = _re.sub(r'^(#{1,6}) +#{1,6} +', r'\1 ', text or '', flags=_re.MULTILINE)
-        return _md_lib.markdown(text, extensions=['extra'])
 except ImportError:
-    def _render_markdown(text):
-        return html.escape(text or '').replace('\n', '<br>')
+    _md_lib = None
+
+
+_SAFE_MARKDOWN_TAGS = {
+    "blockquote", "br", "code", "dd", "div", "dl", "dt", "em", "h1",
+    "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre",
+    "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th",
+    "thead", "tr", "ul",
+}
+_SAFE_MARKDOWN_VOID_TAGS = {"br", "hr"}
+
+
+class _SafeMarkdownHtml(HTMLParser):
+    """Keep formatting without accepting model/archive HTML or link attributes."""
+
+    def __init__(self, citations=None):
+        super().__init__(convert_charrefs=False)
+        self.parts = []
+        self.open_tags = []
+        self.citations = citations if isinstance(citations, dict) else {}
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in _SAFE_MARKDOWN_TAGS:
+            self.parts.append(f"<{tag}>")
+            if tag not in _SAFE_MARKDOWN_VOID_TAGS:
+                self.open_tags.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if self.open_tags and self.open_tags[-1] == tag:
+            self.open_tags.pop()
+            self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        position = 0
+        for match in _re.finditer(r"\[(\d+)\]", data):
+            self.parts.append(html.escape(data[position:match.start()], quote=False))
+            citation_id = match.group(1)
+            source = self.citations.get(citation_id)
+            is_external = isinstance(source, dict) and source.get("is_external") is True
+            url = _safe_url(
+                source.get("url") if isinstance(source, dict) else "",
+                external_only=is_external,
+            )
+            if url:
+                attrs = ' target="_blank" rel="noopener noreferrer"' if is_external else ""
+                self.parts.append(
+                    f'<a class="answer-citation" href="{html.escape(url, quote=True)}"'
+                    f'{attrs}>[{citation_id}]</a>'
+                )
+            else:
+                self.parts.append(html.escape(match.group(0), quote=False))
+            position = match.end()
+        self.parts.append(html.escape(data[position:], quote=False))
+
+    def handle_entityref(self, name):
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name):
+        self.parts.append(f"&#{name};")
+
+
+def _render_safe_markdown(text, citations=None):
+    """Render untrusted Markdown with formatting but no authored links or HTML."""
+    source = text if isinstance(text, str) else ""
+    # Fix AI-generated double heading markers e.g. "### ### 子标题".
+    source = _re.sub(
+        r"^(#{1,6}) +#{1,6} +", r"\1 ", source, flags=_re.MULTILINE
+    )
+    # ``<`` and ``&`` are the raw-HTML boundary. Keep Markdown's blockquote
+    # operator ``>`` while still encoding quotes shown inside escaped tags.
+    source = html.escape(source, quote=True).replace("&gt;", ">")
+    rendered = (
+        _md_lib.markdown(source, extensions=["extra"])
+        if _md_lib is not None
+        else source.replace("\n", "<br>")
+    )
+    parser = _SafeMarkdownHtml(citations)
+    parser.feed(rendered)
+    parser.close()
+    return Markup("".join(parser.parts))
+
+
+def _render_markdown(text):
+    return _render_safe_markdown(text)
+
+
+def _render_answer_markdown(text, citations=None):
+    """Render model prose and link only server-owned citation markers."""
+    return _render_safe_markdown(text, citations)
+
+
+_ENCODED_PATH_BOUNDARY_RE = _re.compile(
+    r"%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)", _re.IGNORECASE
+)
+
+
+def _safe_internal_path(path):
+    current = path
+    for _ in range(6):
+        if (
+            "\\" in current
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in current)
+            or _ENCODED_PATH_BOUNDARY_RE.search(current)
+            or any(segment in {".", ".."} for segment in current.split("/"))
+        ):
+            return False
+        try:
+            decoded = unquote(current, errors="strict")
+        except (UnicodeDecodeError, UnicodeError, ValueError):
+            return False
+        if decoded == current:
+            return True
+        current = decoded
+    return False
+
+
+def _safe_url(value, *, external_only=False):
+    """Return an HTTP(S) external URL or a same-site absolute path, never both."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value or "\\" in value or any(ord(char) < 32 for char in value):
+        return ""
+    try:
+        parsed = urlsplit(value)
+    except (TypeError, ValueError, UnicodeError):
+        return ""
+    if external_only:
+        return value if (
+            parsed.scheme.lower() in {"http", "https"} and parsed.netloc
+        ) else ""
+    if parsed.scheme or parsed.netloc:
+        return ""
+    return value if (
+        value.startswith("/")
+        and not value.startswith("//")
+        and _safe_internal_path(parsed.path)
+    ) else ""
 
 def _strip_markdown(text):
     """剥除 Markdown 符号，返回纯文本（用于摘要预览）"""
@@ -85,7 +234,12 @@ if _env_path.exists():
         pass  # dotenv 未安装时跳过，依赖系统环境变量
 
 from config import Config
-from product_schema import TOPICS
+from product_schema import (
+    AI_RATING_DISCLAIMER,
+    SCORE_VERDICTS,
+    TOPICS,
+    normalize_score_verdict,
+)
 import admin_auth
 from daily_issues import (
     DAILY_TEXT_LIMITS,
@@ -97,6 +251,7 @@ from daily_issues import (
     validate_issue_date,
 )
 import daily_editor
+import judgment
 
 try:
     import fcntl
@@ -115,6 +270,9 @@ app.config.setdefault(
 if app.config["BLOG_ADMIN_PASSWORD"] and app.config["SECRET_KEY"] == "content-curation-blog-2026":
     raise RuntimeError("set a private SECRET_KEY before enabling admin login")
 app.jinja_env.filters['markdown'] = _render_markdown
+app.jinja_env.filters['answer_markdown'] = _render_answer_markdown
+app.jinja_env.globals['score_verdict_label'] = normalize_score_verdict
+app.jinja_env.globals['ai_rating_disclaimer'] = AI_RATING_DISCLAIMER
 app.jinja_env.filters['strip_md'] = _strip_markdown
 
 
@@ -126,8 +284,39 @@ def admin_template_context():
     }
 
 
+_CONTENT_SECURITY_POLICY = "; ".join((
+    "default-src 'self'",
+    "img-src 'self' data: https:",
+    "media-src 'self' https:",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "script-src 'self' 'unsafe-inline'",
+    "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+))
+
+
+def _request_uses_https():
+    """Accept HTTPS directly or from the loopback reverse proxy only."""
+    if request.is_secure:
+        return True
+    if request.remote_addr not in {"127.0.0.1", "::1"}:
+        return False
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0]
+    return forwarded_proto.strip().lower() == "https"
+
+
 @app.after_request
-def prevent_admin_cache(response):
+def apply_response_policy(response):
+    response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-Frame-Options"] = "DENY"
+    if _request_uses_https():
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if (
         request.path.startswith(("/admin/", "/ingest", "/signal/attention"))
         or (admin_auth.is_admin() and response.mimetype == "text/html")
@@ -175,7 +364,48 @@ app.jinja_env.filters['attribution'] = _article_attribution
 # ── 本地 archive 作为真相源（不依赖飞书）─────────────────────────────────────
 _PLATFORM_LABELS = {"youtube": "YouTube", "bilibili": "Bilibili",
                     "xiaoyuzhou": "小宇宙", "audio": "音频"}
+_ARCHIVE_RFC3339_RE = _re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:[Zz]|[+-]\d{2}:\d{2})"
+)
 _archive_cache = {"records": [], "expiry": 0}
+
+
+def _archive_text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _archive_date(value):
+    if not isinstance(value, str) or not _re.fullmatch(r"[0-9]{8}", value):
+        return ""
+    try:
+        return datetime.strptime(value, "%Y%m%d").date().isoformat()
+    except ValueError:
+        return ""
+
+
+def _archive_datetime(value):
+    """Format one explicit ISO datetime without borrowing from other fields."""
+    value = _archive_text(value)
+    if not _ARCHIVE_RFC3339_RE.fullmatch(value):
+        return ""
+    normalized = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return ""
+    rendered = parsed.replace(tzinfo=None).isoformat(sep=" ", timespec="minutes")
+    if parsed.utcoffset() is None:
+        return rendered
+    offset = parsed.strftime("%z")
+    if offset == "+0000":
+        return rendered + " UTC"
+    return f"{rendered} {offset[:3]}:{offset[3:]}"
+
+
+def _archive_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def load_archive_records():
@@ -188,44 +418,76 @@ def load_archive_records():
     root = Path(__file__).parent.parent / "archive"
     if root.exists():
         # 目录名以 upload_date 开头，倒序 = 最新在前
-        for d in sorted((p for p in root.iterdir() if p.is_dir()),
-                        key=lambda p: p.name, reverse=True):
-            mp = d / "metadata.json"
-            if not mp.exists():
+        entries = tuple(
+            inspect_archive_directory(directory)
+            for directory in iter_archive_candidate_directories(root, reverse=True)
+        )
+        for entry in entries:
+            if entry.issue is not None:
+                app.logger.warning(
+                    "archive metadata skipped directory=%r reason=%s exception_type=%s",
+                    entry.directory.name,
+                    entry.issue.code,
+                    entry.issue.exception_type or "-",
+                )
+        duplicate_locations = duplicate_public_archive_ids(entries)
+        for record_id, directory_names in duplicate_locations.items():
+            app.logger.warning(
+                "archive records skipped reason=archive_duplicate_id "
+                "record_id=%r directories=%r",
+                record_id,
+                directory_names,
+            )
+        duplicate_ids = frozenset(duplicate_locations)
+
+        for entry in entries:
+            if entry.issue is not None:
                 continue
-            try:
-                m = json.loads(mp.read_text(encoding="utf-8"))
-            except Exception:
+            m = entry.metadata
+            record_id = entry.record_id
+            if not is_public_completed(m) or record_id in duplicate_ids:
                 continue
-            if not m.get("rewrite_complete"):
-                continue
-            up = str(m.get("upload_date") or "")
-            pub = f"{up[:4]}-{up[4:6]}-{up[6:8]}" if len(up) == 8 else ""
-            dur = m.get("duration") or 0
+            d = entry.directory
+            pub = _archive_date(m.get("upload_date"))
+            dur = _archive_number(m.get("duration")) or 0
             cover = next((c.name for c in sorted(d.glob("cover.*"))), "")
-            guests = m.get("guests") or []
+            raw_guests = m.get("guests")
+            if isinstance(raw_guests, list):
+                guests = "、".join(
+                    value.strip() for value in raw_guests
+                    if isinstance(value, str) and value.strip()
+                )
+            else:
+                guests = _archive_text(raw_guests)
+            platform = _archive_text(m.get("platform"))
+            original_title = _archive_text(m.get("title"))
+            chinese_title = _archive_text(m.get("chinese_title"))
+            summary = _archive_text(m.get("deep_summary"))
             records.append({
-                "id": m.get("id") or d.name,
-                "title": m.get("chinese_title") or m.get("title", ""),
-                "original_title": m.get("title", ""),
-                "platform": _PLATFORM_LABELS.get(m.get("platform", ""), m.get("platform", "")),
-                "creator": m.get("uploader", ""),
+                "id": record_id,
+                "title": chinese_title or original_title,
+                "original_title": original_title,
+                "platform": _PLATFORM_LABELS.get(platform, platform),
+                "creator": _archive_text(m.get("uploader")),
                 "pub_date": pub,
-                "link": m.get("url", ""),
+                "processed_at": _archive_datetime(m.get("processed_at")),
+                "rewritten_at": _archive_datetime(m.get("rewritten_at")),
+                "transcript_available": m.get("transcript_available") is True,
+                "link": _archive_text(m.get("url")),
                 "duration": round(dur / 60) if dur else 0,
-                "guests": "、".join(guests) if isinstance(guests, list) else (guests or ""),
-                "summary": m.get("deep_summary", ""),
+                "guests": guests,
+                "summary": summary,
                 "cover_url": f"/cover-local/{_urlquote(d.name)}" if cover else "",
-                "topic": m.get("topic", ""),
-                "score_total": m.get("score_total"),
-                "score_verdict": m.get("score_verdict", ""),
-                "scores": m.get("scores", {}),
-                "key_quotes": m.get("key_quotes", []),
-                "core_ideas": m.get("core_ideas", []),
-                "key_insights": m.get("key_insights", ""),
-                "summary_md": m.get("deep_summary", ""),
-                "why_watch": m.get("why_watch", ""),
-                "guest_info": m.get("guest_info", []),
+                "topic": _archive_text(m.get("topic")),
+                "score_total": _archive_number(m.get("score_total")),
+                "score_verdict": _archive_text(m.get("score_verdict")),
+                "scores": m.get("scores") if isinstance(m.get("scores"), dict) else {},
+                "key_quotes": m.get("key_quotes") if isinstance(m.get("key_quotes"), list) else [],
+                "core_ideas": m.get("core_ideas") if isinstance(m.get("core_ideas"), list) else [],
+                "key_insights": _archive_text(m.get("key_insights")),
+                "summary_md": summary,
+                "why_watch": _archive_text(m.get("why_watch")),
+                "guest_info": m.get("guest_info") if isinstance(m.get("guest_info"), list) else [],
             })
     _archive_cache["records"] = records
     _archive_cache["expiry"] = now + 30  # 30s 轻缓存，新抓内容很快可见
@@ -237,6 +499,7 @@ def _issue_store():
     return DailyIssueStore(
         Path(app.config["DAILY_ISSUES_DIR"]),
         app.config["BLOG_TIMEZONE"],
+        topic_overrides=_topic_overrides(),
     )
 
 
@@ -319,6 +582,13 @@ def _local_now():
     return datetime.now(ZoneInfo(app.config["BLOG_TIMEZONE"]))
 
 
+def _topic_overrides():
+    path = app.config.get("TOPIC_OVERRIDES_PATH") or (
+        Path(__file__).parent.parent / "config" / "topic-overrides.json"
+    )
+    return judgment.load_topic_overrides(path)
+
+
 def _stable_issue_url(issue_date):
     base = str(app.config.get("PUBLIC_BASE_URL") or "").rstrip("/")
     if base:
@@ -358,8 +628,11 @@ def _issue_view(issue, *, is_home, daily_error=""):
         except (DailyIssueCorrupt, DailyIssueConflict, ValueError) as exc:
             draft_available = False
             draft_message = str(exc)
+    issue_view = judgment.prepare_issue(
+        issue, _issue_store().list_issues(), overrides=_topic_overrides()
+    ) if issue else None
     return {
-        "issue": issue,
+        "issue": issue_view,
         "daily_error": daily_error,
         "is_home": is_home,
         "is_current_day": issue_date == today,
@@ -460,7 +733,25 @@ def _editor_request(issue_date, action):
             return {"status": "not_found"}, 404
         if draft is None:
             return {"status": "unavailable"}, 409
+        if action == "publish" and draft.get("priority_omissions"):
+            try:
+                daily_editor.validate_first_publish_priority(draft, [])
+            except ValueError as exc:
+                return {
+                    "status": "unavailable",
+                    "code": "priority_gate",
+                    "message": str(exc),
+                }, 409
         selected = daily_editor.apply_selection(draft, body.get("topics"))
+        if action == "publish":
+            try:
+                daily_editor.validate_first_publish_priority(draft, selected)
+            except ValueError as exc:
+                return {
+                    "status": "unavailable",
+                    "code": "priority_gate",
+                    "message": str(exc),
+                }, 409
         attention = _selected_attention(draft, selected)
 
         # 期刊级字段：请求缺键=继承（已发布沿用现值；首发主线取草稿、手记为空），
@@ -561,7 +852,35 @@ def index():
 
 @app.route("/library")
 def library():
+    requested_scope = request.args.get("scope", "ai_core")
+    if requested_scope not in {"ai_core", "cross_domain"}:
+        app.logger.warning("invalid library display scope=%r; using ai_core", requested_scope)
+        requested_scope = "ai_core"
+
     records = load_archive_records()
+    try:
+        scope_config = load_scope_config(app.config["LIBRARY_SCOPES_PATH"])
+        scope_by_id = scope_config.by_id
+    except ScopeConfigError as error:
+        # A bad display configuration must never turn into an unscoped public
+        # library. Keep the page available, but show no potentially misplaced
+        # records until the explicit mapping is repaired.
+        app.logger.error("library scope configuration is invalid: %s", error)
+        scope_by_id = {}
+
+    scoped_records = []
+    scope_counts = {"ai_core": 0, "cross_domain": 0}
+    for record in records:
+        record_id = record.get("id")
+        record_scope = scope_by_id.get(record_id) if isinstance(record_id, str) else None
+        if record_scope is None:
+            app.logger.warning("library record has no display scope id=%r", record_id)
+            continue
+        scope_counts[record_scope] += 1
+        if record_scope == requested_scope:
+            scoped_records.append(record)
+
+    records = scoped_records
     # 只保留实际有内容的话题（带数量），按出现频次优先展示，方便顶部筛选栏先露出高频标签。
     raw_topic_counts = {t: sum(1 for r in records if r.get("topic") == t) for t in TOPICS}
     used_topics = sorted(
@@ -569,16 +888,16 @@ def library():
         key=lambda t: (-raw_topic_counts.get(t, 0), TOPICS.index(t))
     )
     topic_counts = {t: raw_topic_counts[t] for t in used_topics}
-    # 质量评级（按固定顺序，只保留出现过的，带数量）
-    _verdict_order = ["必读", "强烈推荐", "推荐", "一般", "可跳过"]
+    # AI 初评（顺序和合法集合统一来自 product_schema.json）
     _vc = {}
     for r in records:
-        v = r.get("score_verdict")
+        v = normalize_score_verdict(r.get("score_verdict"))
         if v:
             _vc[v] = _vc.get(v, 0) + 1
-    verdicts = [{"name": v, "count": _vc[v]} for v in _verdict_order if v in _vc]
+    verdicts = [{"name": v, "count": _vc[v]} for v in SCORE_VERDICTS if v in _vc]
     return render_template("library.html", records=records, topics=used_topics,
-                           topic_counts=topic_counts, verdicts=verdicts)
+                           topic_counts=topic_counts, verdicts=verdicts,
+                           library_scope=requested_scope, scope_counts=scope_counts)
 
 
 @app.get("/daily")
@@ -696,6 +1015,24 @@ def _cognition_card_generation_lock(output_dir, digest):
                     fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
+@app.get("/topic/<topic_id>")
+def topic_timeline(topic_id):
+    if not _re.fullmatch(r"[A-Za-z0-9._:-]{1,96}", str(topic_id or "")):
+        abort(404)
+    issues = _issue_store().list_issues()
+    timeline = judgment.build_topic_timeline(
+        issues, topic_id, overrides=_topic_overrides()
+    )
+    if not timeline:
+        abort(404)
+    return render_template(
+        "topic_timeline.html",
+        topic_id=topic_id,
+        topic_title=timeline[0]["title"],
+        timeline=timeline,
+    )
+
+
 # 问句型查询的标志词（命中则走「AI 综合回答」，否则纯列卡片）
 _Q_MARKERS = ("?", "？", "啥", "什么", "怎么", "如何", "为什么", "哪些", "哪几", "哪个",
               "对比", "区别", "总结", "概况", "趋势", "看法", "观点", "这周", "本周",
@@ -710,7 +1047,11 @@ def _is_question(q):
 def search():
     query = (request.args.get("q") or "").strip()
     if not query:
-        return render_template("search.html", query="", results=[], answer="", error="")
+        return render_template(
+            "search.html", query="", results=[], answer="",
+            answer_citation_ids=[], answer_citations={},
+            answer_fallback=False, error="",
+        )
 
     records = load_archive_records()
     import embeddings
@@ -718,30 +1059,78 @@ def search():
     try:
         hits = embeddings.search(query, records)
     except embeddings.EmbeddingError as e:
-        return render_template("search.html", query=query, results=[], answer="", error=str(e))
+        return render_template(
+            "search.html", query=query, results=[], answer="",
+            answer_citation_ids=[], answer_citations={},
+            answer_fallback=False, error=str(e),
+        )
     except Exception as e:
         print(f"[ERROR] 语义搜索失败: {e}")
-        return render_template("search.html", query=query, results=[], answer="",
-                               error="语义搜索出错，请稍后重试。")
+        return render_template(
+            "search.html", query=query, results=[], answer="",
+            answer_citation_ids=[], answer_citations={},
+            answer_fallback=False, error="语义搜索出错，请稍后重试。",
+        )
 
-    # 把相似度分附到 record 上，方便模板展示
+    # 语义相似度是检索信号，不是内容 AI 初评。
     results = []
     for rec, score in hits:
         rec = dict(rec)
-        rec["score"] = round(score * 100)
+        rec["similarity_pct"] = round(score * 100)
         results.append(rec)
 
     # 问句型查询 → 综合「库 + 本周 AI HOT」生成一段 AI 回答（智能判断；失败不影响列表）
     answer = ""
+    answer_citation_ids = []
+    answer_citations = {}
+    answer_fallback = False
     if _is_question(query):
         try:
-            answer = today_signal.answer_query(query, results)  # 用全量 top 结果作上下文
+            bundle = today_signal.answer_query_bundle(query, results)
+            candidate_answer = str(bundle.get("answer") or "")
+            requested_ids = list(bundle.get("citation_ids") or []) if candidate_answer else []
+            supplied_citations = dict(bundle.get("citations") or {}) if candidate_answer else {}
+            for citation_id in requested_ids:
+                source = supplied_citations.get(citation_id)
+                if not isinstance(source, dict):
+                    continue
+                is_external = source.get("is_external") is True
+                url = _safe_url(source.get("url"), external_only=is_external)
+                if not url:
+                    continue
+                answer_citation_ids.append(citation_id)
+                answer_citations[citation_id] = {
+                    "title": source.get("title") if isinstance(source.get("title"), str) else "",
+                    "url": url,
+                    "source": source.get("source") if isinstance(source.get("source"), str) else "",
+                    "published_at": source.get("published_at") if isinstance(source.get("published_at"), str) else "",
+                    "is_external": is_external,
+                }
+            if answer_citation_ids and len(answer_citation_ids) == len(requested_ids):
+                answer = today_signal.validated_answer_text(
+                    candidate_answer, answer_citation_ids
+                )
         except Exception as e:
             print(f"[WARN] AI 回答生成失败: {e}")
         if answer:
             results = results[:4]  # 有回答时，卡片只留少量「依据」，不刷屏
+        else:
+            answer_citation_ids = []
+            answer_citations = {}
+            answer_fallback = True
 
-    return render_template("search.html", query=query, results=results, answer=answer, error="")
+    show_ai_rating_disclaimer = any(
+        normalize_score_verdict(record.get("score_verdict"))
+        for record in results
+    )
+    return render_template(
+        "search.html", query=query, results=results, answer=answer,
+        answer_citation_ids=answer_citation_ids,
+        answer_citations=answer_citations,
+        answer_fallback=answer_fallback,
+        show_ai_rating_disclaimer=show_ai_rating_disclaimer,
+        error="",
+    )
 
 
 @app.route("/article/<record_id>")
@@ -750,6 +1139,8 @@ def detail(record_id):
     article = next((r for r in records if r["id"] == record_id), None)
     if not article:
         abort(404)
+    article = dict(article)
+    article["link"] = _safe_url(article.get("link"), external_only=True)
 
     # 相关推荐（基于向量索引，零 API 成本；索引缺失/出错时静默跳过）
     related = []
@@ -757,7 +1148,7 @@ def detail(record_id):
         import embeddings
         for rec, score in embeddings.related(record_id, records):
             rec = dict(rec)
-            rec["score"] = round(score * 100)
+            rec["similarity_pct"] = round(score * 100)
             related.append(rec)
     except Exception as e:
         print(f"[WARN] 相关推荐生成失败: {e}")
