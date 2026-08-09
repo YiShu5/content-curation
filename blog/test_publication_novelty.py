@@ -12,12 +12,12 @@ import judgment
 from daily_issues import DailyIssueStore, DailyIssueValidationError
 
 
-def source(source_id, url, *, status="readable"):
+def source(source_id, url, *, canonical_url=None, status="readable"):
     return {
         "source_id": source_id,
         "title": f"Evidence {source_id}",
         "url": url,
-        "canonical_url": url,
+        "canonical_url": canonical_url or url,
         "publisher": "Official",
         "publisher_key": "official",
         "published_at": "2026-08-08T08:00:00+08:00",
@@ -26,7 +26,14 @@ def source(source_id, url, *, status="readable"):
     }
 
 
-def topic(topic_id, evidence_url, *, source_id=None, title="同一个热门事件"):
+def topic(
+    topic_id,
+    evidence_url,
+    *,
+    canonical_url=None,
+    source_id=None,
+    title="同一个热门事件",
+):
     return {
         "topic_id": topic_id,
         "rank": 1,
@@ -35,7 +42,11 @@ def topic(topic_id, evidence_url, *, source_id=None, title="同一个热门事�
         "what_happened": "事件有了新进展。",
         "discussion_focus": ["事件影响"],
         "why_ranked": "它可能影响下一步判断。",
-        "sources": [source(source_id or f"source-{topic_id}", evidence_url)],
+        "sources": [source(
+            source_id or f"source-{topic_id}",
+            evidence_url,
+            canonical_url=canonical_url,
+        )],
     }
 
 
@@ -79,14 +90,47 @@ def test_tracking_query_variants_are_the_same_lead_evidence():
         store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
         publish(store, "2026-08-08", topic(
             "topic-same",
-            "https://official.example/release?utm_source=feed&ref=home",
+            "https://official.example/release?utm_source=feed&gclid=abc",
             source_id="evidence-release",
         ))
         assert_rejected(lambda: publish(store, "2026-08-09", topic(
             "topic-same",
-            "https://www.official.example/release?utm_campaign=launch",
+            "https://www.official.example/release?utm_campaign=launch&fbclid=xyz",
             source_id="evidence-release-copy",
         )))
+
+
+def test_same_raw_url_cannot_be_hidden_by_forged_canonical_url_and_id():
+    with TemporaryDirectory() as tmp:
+        store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+        publish(store, "2026-08-08", topic(
+            "topic-same",
+            "https://official.example/release",
+            source_id="evidence-real",
+        ))
+        assert_rejected(lambda: publish(store, "2026-08-09", topic(
+            "topic-same",
+            "https://official.example/release",
+            canonical_url="https://forged.example/not-the-release",
+            source_id="evidence-forged",
+        )))
+
+
+def test_business_ref_query_values_remain_distinct_new_evidence():
+    with TemporaryDirectory() as tmp:
+        store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+        publish(store, "2026-08-08", topic(
+            "topic-seedance",
+            "https://seedance.example/release?ref=seedance-model",
+            source_id="seedance-model",
+        ))
+        result = publish(store, "2026-08-09", topic(
+            "topic-seedance",
+            "https://seedance.example/release?ref=seedance-api",
+            source_id="seedance-api",
+        ))
+
+        assert result["issue_date"] == "2026-08-09"
 
 
 def test_stable_evidence_id_reuse_is_rejected_even_if_url_changes():
@@ -168,6 +212,64 @@ def test_confirmed_august_topic_ids_share_canonical_identity_and_block_reuse():
         assert_rejected(lambda: publish(store, "2026-08-09", second))
 
         assert [first, second] == before
+
+
+def test_revision_cannot_restore_previous_issue_lead_or_write_partial_files():
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        store = DailyIssueStore(root, "Asia/Shanghai")
+        old_lead = topic(
+            "topic-same", "https://official.example/old",
+            source_id="evidence-old",
+        )
+        publish(store, "2026-08-08", old_lead)
+        publish(store, "2026-08-09", topic(
+            "topic-same", "https://official.example/new",
+            source_id="evidence-new",
+        ))
+        current_path = root / "2026-08-09.json"
+        current_bytes = current_path.read_bytes()
+        revision_candidate = deepcopy(old_lead)
+        before = deepcopy(revision_candidate)
+
+        assert_rejected(lambda: store.revise(
+            "2026-08-09",
+            [revision_candidate],
+            [],
+            expected_revision=1,
+            now=datetime.fromisoformat("2026-08-09T09:00:00+08:00"),
+        ))
+
+        assert revision_candidate == before
+        assert current_path.read_bytes() == current_bytes
+        assert list((root / "revisions").glob("*.json")) == []
+
+
+def test_preview_surfaces_revision_novelty_failure_without_writing():
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        store = DailyIssueStore(root, "Asia/Shanghai")
+        old_lead = topic(
+            "topic-same", "https://official.example/old",
+            source_id="evidence-old",
+        )
+        publish(store, "2026-08-08", old_lead)
+        publish(store, "2026-08-09", topic(
+            "topic-same", "https://official.example/new",
+            source_id="evidence-new",
+        ))
+        current_path = root / "2026-08-09.json"
+        current_bytes = current_path.read_bytes()
+
+        assert_rejected(lambda: store.preview(
+            "2026-08-09",
+            [deepcopy(old_lead)],
+            [],
+            now=datetime.fromisoformat("2026-08-09T09:00:00+08:00"),
+        ))
+
+        assert current_path.read_bytes() == current_bytes
+        assert not (root / "revisions").exists()
 
 
 if __name__ == "__main__":

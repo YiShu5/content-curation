@@ -9,7 +9,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 class DailyIssueError(RuntimeError):
@@ -44,6 +44,14 @@ DAILY_TEXT_LIMITS = {
 
 
 _STORE_LOCK = threading.RLock()
+
+_NOVELTY_TRACKING_QUERY_KEYS = {
+    "fbclid",
+    "gclid",
+    "msclkid",
+    "mc_cid",
+    "mc_eid",
+}
 
 _TOPIC_FIELDS = (
     "topic_id",
@@ -115,6 +123,42 @@ def validate_issue_date(value: str) -> str:
     if value != normalized:
         raise DailyIssueValidationError("日期必须为有效的 YYYY-MM-DD")
     return normalized
+
+
+def _canonicalize_novelty_url(value):
+    """Normalize only identities that are provably equivalent for this gate.
+
+    In particular, ref/source/from are retained: providers sometimes use them
+    to name distinct release surfaces, so the broader ingestion canonicalizer
+    would be too lossy for a fail-closed publication decision.
+    """
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        scheme = parsed.scheme.lower()
+        if scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        host = (parsed.hostname or "").encode("idna").decode("ascii")
+        host = host.lower().rstrip(".").removeprefix("www.")
+        port = parsed.port
+    except (UnicodeError, ValueError):
+        return ""
+    if not host:
+        return ""
+    if (scheme, port) in {("http", 80), ("https", 443)}:
+        port = None
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    query = [
+        (key, val)
+        for key, val in parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_")
+        and key.lower() not in _NOVELTY_TRACKING_QUERY_KEYS
+    ]
+    path = parsed.path.rstrip("/") or "/"
+    return urlunsplit((scheme, netloc, path, urlencode(query), ""))
 
 
 def _atomic_write_json(path, payload):
@@ -573,16 +617,16 @@ class DailyIssueStore:
 
     @staticmethod
     def _evidence_identities(source):
-        # topic_drafts already owns URL canonicalization. Import lazily because
-        # topic_drafts imports DAILY_TEXT_LIMITS from this module.
-        from topic_drafts import canonicalize_url
-
         row = source if isinstance(source, dict) else {}
         identities = set()
-        canonical_url = canonicalize_url(
-            row.get("canonical_url") or row.get("url")
-        )
-        if canonical_url:
+        raw_url = _canonicalize_novelty_url(row.get("url"))
+        canonical_url = _canonicalize_novelty_url(row.get("canonical_url"))
+        if raw_url:
+            identities.add(f"url:{raw_url}")
+        # canonical_url is redundant derived data. Trust it only when it agrees
+        # with the explicit URL under this gate's conservative normalization;
+        # otherwise a forged or lossy value must not hide the raw identity.
+        if canonical_url and (not raw_url or canonical_url == raw_url):
             identities.add(f"url:{canonical_url}")
         source_id = str(row.get("source_id") or "").strip()
         if source_id:
@@ -663,7 +707,7 @@ class DailyIssueStore:
                 revision = 1
                 published_at = stamp
                 previous_topics = None
-            return self._payload(
+            preview = self._payload(
                 issue_date,
                 topics,
                 attention,
@@ -676,6 +720,8 @@ class DailyIssueStore:
                 main_line=main_line,
                 editor_note=editor_note,
             )
+            self._assert_cross_issue_novelty(issue_date, preview["topics"])
+            return preview
 
     def publish(self, issue_date, topics, attention, *, now, main_line="", editor_note=""):
         issue_date = validate_issue_date(issue_date)
@@ -728,6 +774,7 @@ class DailyIssueStore:
                 main_line=main_line,
                 editor_note=editor_note,
             )
+            self._assert_cross_issue_novelty(issue_date, revised["topics"])
             _atomic_write_json(
                 self._revision_path(issue_date, current["revision"]),
                 current,
