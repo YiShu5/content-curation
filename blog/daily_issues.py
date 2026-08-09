@@ -9,7 +9,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 
 class DailyIssueError(RuntimeError):
@@ -125,6 +125,62 @@ def validate_issue_date(value: str) -> str:
     return normalized
 
 
+def _novelty_path_segment_kind(segment):
+    """Return dot/dot-dot/normal, or None for an ambiguous unsafe segment."""
+    current = str(segment or "")
+    if "\\" in current or any(
+        ord(char) < 32 or ord(char) == 127 for char in current
+    ):
+        return None
+    # Decode only to detect hidden separators, controls, and dot segments. The
+    # original segment remains the identity for every other reserved value.
+    for _ in range(len(current) + 1):
+        if current in {".", ".."}:
+            return current
+        if not re.search(r"%[0-9A-Fa-f]{2}", current):
+            return "normal"
+        try:
+            decoded = unquote(current, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if decoded == current:
+            return "normal"
+        if (
+            "/" in decoded
+            or "\\" in decoded
+            or any(ord(char) < 32 or ord(char) == 127 for char in decoded)
+        ):
+            return None
+        current = decoded
+    return None
+
+
+def _normalize_novelty_path(path):
+    raw = str(path or "/")
+    if "\\" in raw or any(
+        ord(char) < 32 or ord(char) == 127 for char in raw
+    ):
+        return ""
+    absolute = raw.startswith("/")
+    segments = raw.split("/")
+    if absolute:
+        segments = segments[1:]
+    result = []
+    for segment in segments:
+        kind = _novelty_path_segment_kind(segment)
+        if kind is None:
+            return ""
+        if kind == ".":
+            continue
+        if kind == "..":
+            if result:
+                result.pop()
+            continue
+        result.append(segment)
+    normalized = ("/" if absolute else "") + "/".join(result)
+    return normalized or "/"
+
+
 def _canonicalize_novelty_url(value):
     """Normalize only identities that are provably equivalent for this gate.
 
@@ -132,8 +188,14 @@ def _canonicalize_novelty_url(value):
     to name distinct release surfaces, so the broader ingestion canonicalizer
     would be too lossy for a fail-closed publication decision.
     """
+    supplied_value = str(value or "")
+    if "\\" in supplied_value or any(
+        ord(char) < 32 or ord(char) == 127 for char in supplied_value
+    ):
+        return ""
+    raw_value = supplied_value.strip()
     try:
-        parsed = urlsplit(str(value or "").strip())
+        parsed = urlsplit(raw_value)
         scheme = parsed.scheme.lower()
         if scheme not in {"http", "https"} or not parsed.netloc:
             return ""
@@ -157,7 +219,10 @@ def _canonicalize_novelty_url(value):
         if not key.lower().startswith("utm_")
         and key.lower() not in _NOVELTY_TRACKING_QUERY_KEYS
     ]
-    path = parsed.path.rstrip("/") or "/"
+    path = _normalize_novelty_path(parsed.path)
+    if not path:
+        return ""
+    path = path.rstrip("/") or "/"
     return urlunsplit((scheme, netloc, path, urlencode(query), ""))
 
 

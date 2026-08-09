@@ -9,7 +9,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import judgment
-from daily_issues import DailyIssueStore, DailyIssueValidationError
+from daily_issues import (
+    DailyIssueStore,
+    DailyIssueValidationError,
+    _canonicalize_novelty_url,
+)
 
 
 def source(source_id, url, *, canonical_url=None, status="readable"):
@@ -63,7 +67,7 @@ def assert_rejected(operation):
     try:
         operation()
     except DailyIssueValidationError as exc:
-        assert "跨期重复" in str(exc) or "重复事件" in str(exc)
+        assert "跨期重复" in str(exc) or "重复事件" in str(exc) or "同一事件" in str(exc)
     else:
         raise AssertionError("expected repeated canonical event to be rejected")
 
@@ -128,6 +132,110 @@ def test_business_ref_query_values_remain_distinct_new_evidence():
             "topic-seedance",
             "https://seedance.example/release?ref=seedance-api",
             source_id="seedance-api",
+        ))
+
+        assert result["issue_date"] == "2026-08-09"
+
+
+def test_rfc3986_dot_segments_cannot_hide_reused_lead_url():
+    variants = (
+        "https://official.example/releases/archive/../current",
+        "https://official.example/releases/./current",
+        "https://official.example/releases/archive/../../releases/current",
+    )
+    for index, candidate_url in enumerate(variants):
+        with TemporaryDirectory() as tmp:
+            store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+            publish(store, "2026-08-08", topic(
+                "topic-same",
+                "https://official.example/releases/current",
+                source_id="evidence-current",
+            ))
+            assert_rejected(lambda: publish(store, "2026-08-09", topic(
+                "topic-same",
+                candidate_url,
+                source_id=f"evidence-dot-{index}",
+            )))
+
+
+def test_encoded_dot_segments_cannot_hide_reused_lead_url():
+    variants = (
+        "https://official.example/releases/%2e/current",
+        "https://official.example/releases/archive/%2e%2e/current",
+        "https://official.example/releases/archive/%2E./current",
+        "https://official.example/releases/archive/%252e%252e/current",
+    )
+    for index, candidate_url in enumerate(variants):
+        with TemporaryDirectory() as tmp:
+            store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+            publish(store, "2026-08-08", topic(
+                "topic-same",
+                "https://official.example/releases/current",
+                source_id="evidence-current",
+            ))
+            assert_rejected(lambda: publish(store, "2026-08-09", topic(
+                "topic-same",
+                candidate_url,
+                source_id=f"evidence-encoded-dot-{index}",
+            )))
+
+
+def test_hidden_path_separators_and_controls_are_not_new_evidence():
+    variants = (
+        "https://official.example/releases/archive%2f..%2fcurrent",
+        "https://official.example/releases/archive%252f..%252fcurrent",
+        "https://official.example/releases/archive%5c..%5ccurrent",
+        "https://official.example/releases/archive%255c..%255ccurrent",
+        "https://official.example/releases/archive%0acurrent",
+        "https://official.example/releases/archive%250acurrent",
+        "https://official.example/releases/archive\\..\\current",
+        "https://official.example/releases/archive\x01current",
+    )
+    for index, candidate_url in enumerate(variants):
+        with TemporaryDirectory() as tmp:
+            store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+            publish(store, "2026-08-08", topic(
+                "topic-same",
+                "https://official.example/releases/current",
+                source_id="evidence-current",
+            ))
+            assert_rejected(lambda: publish(store, "2026-08-09", topic(
+                "topic-same",
+                candidate_url,
+                source_id=f"evidence-hidden-{index}",
+            )))
+
+
+def test_novelty_url_normalizer_rejects_every_hidden_separator_and_control():
+    unsafe = (
+        "https://official.example/a%2fb",
+        "https://official.example/a%252fb",
+        "https://official.example/a\\b",
+        "https://official.example/a%5cb",
+        "https://official.example/a%255cb",
+        "https://official.example/a\tb",
+        "https://official.example/a%09b",
+        "https://official.example/a%2509b",
+        "https://official.example/current\n",
+    )
+    assert all(_canonicalize_novelty_url(value) == "" for value in unsafe)
+    assert _canonicalize_novelty_url("https://official.example/a/%3Fb").endswith(
+        "/a/%3Fb"
+    )
+
+
+def test_normal_distinct_paths_remain_new_evidence():
+    with TemporaryDirectory() as tmp:
+        store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+        publish(store, "2026-08-08", topic(
+            "topic-same",
+            "https://official.example/releases/model",
+            source_id="evidence-model",
+        ))
+        result = publish(store, "2026-08-09", topic(
+            "topic-same",
+            "https://official.example/releases/api",
+            source_id="evidence-api",
         ))
 
         assert result["issue_date"] == "2026-08-09"
