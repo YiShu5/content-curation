@@ -105,6 +105,35 @@ def test_config_rejects_non_string_nonhashable_scopes_without_traceback():
     print("✓ non-string non-hashable scopes are structured validation errors")
 
 
+def test_config_rejects_non_exact_and_non_string_ids_without_normalizing():
+    invalid_ids = (
+        " padded-id",
+        "padded-id ",
+        "line\nbreak",
+        "tab\tid",
+        "null\x00byte",
+        "",
+        "   ",
+        None,
+        1,
+        [],
+        {},
+    )
+
+    for invalid_id in invalid_ids:
+        try:
+            library_scopes.parse_scope_config({
+                "version": 1,
+                "records": [{"id": invalid_id, "scope": "ai_core"}],
+            }, source="exact-id-fixture")
+        except library_scopes.ScopeConfigError as error:
+            assert error.codes <= {"empty_id", "invalid_id"}, (invalid_id, error.codes)
+            assert error.codes, invalid_id
+        else:
+            raise AssertionError(f"non-exact mapping ID must be rejected: {invalid_id!r}")
+    print("✓ mapping IDs are validated byte-for-character without normalization")
+
+
 def test_config_rejects_boolean_version_and_invalid_utf8_without_traceback():
     try:
         library_scopes.parse_scope_config({"version": True, "records": []}, source="bool-version")
@@ -213,6 +242,20 @@ def test_public_completed_conflicting_visibility_flags_fail_closed():
     print("✓ either explicit false visibility flag makes a record non-public")
 
 
+def test_public_completed_rejects_malformed_visibility_values_fail_closed():
+    malformed_values = ("false", "true", 0, 1, None, [], {})
+
+    assert library_scopes.is_public_completed(_completed(
+        "both-true", is_public=True, public=True
+    ))
+    for field in ("is_public", "public"):
+        for value in malformed_values:
+            assert not library_scopes.is_public_completed(
+                _completed(f"bad-{field}", **{field: value})
+            ), (field, value)
+    print("✓ explicit visibility values must be strict booleans")
+
+
 def test_public_completed_rejects_non_mapping_metadata_roots():
     for metadata in ([], "metadata", None):
         assert library_scopes.is_public_completed(metadata) is False
@@ -227,12 +270,31 @@ def test_metadata_record_id_requires_an_explicit_exact_nonempty_string():
         {"id": ""},
         {"id": "   "},
         {"id": " padded-id "},
+        {"id": "line\nbreak"},
+        {"id": "tab\tid"},
+        {"id": "null\x00byte"},
     )
 
     for metadata in invalid_metadata:
         assert library_scopes.metadata_record_id(metadata) is None, metadata
     assert library_scopes.metadata_record_id({"id": "valid-id"}) == "valid-id"
     print("✓ metadata IDs must be explicit exact non-empty strings")
+
+
+def test_inventory_and_config_use_the_same_exact_id_contract():
+    invalid_ids = (" padded", "padded ", "line\nbreak", "tab\tid", "null\x00byte")
+
+    for index, invalid_id in enumerate(invalid_ids):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_metadata(root, f"record-{index}", _completed(invalid_id))
+            config = library_scopes.parse_scope_config({"version": 1, "records": []})
+            report = library_scopes.validate_inventory(config, root)
+
+        assert report.public_completed_ids == (), invalid_id
+        assert report.metadata_invalid_ids == (f"record-{index}",), invalid_id
+        assert report.metadata_issues[0].code == "metadata_invalid_id", invalid_id
+    print("✓ archive inventory and mapping config share the exact ID contract")
 
 
 def test_inventory_keeps_explicitly_mapped_nonpublic_ids_stale():
@@ -533,14 +595,17 @@ if __name__ == "__main__":
     test_confirmed_config_parses_with_expected_partition_counts()
     test_config_rejects_empty_ids_invalid_scopes_and_duplicate_ids()
     test_config_rejects_non_string_nonhashable_scopes_without_traceback()
+    test_config_rejects_non_exact_and_non_string_ids_without_normalizing()
     test_config_rejects_boolean_version_and_invalid_utf8_without_traceback()
     test_inventory_passes_only_when_every_completed_public_record_is_mapped()
     test_inventory_reports_unmapped_completed_public_record_id()
     test_inventory_reports_stale_mapping_id()
     test_inventory_ignores_nonpublic_and_incomplete_records()
     test_public_completed_conflicting_visibility_flags_fail_closed()
+    test_public_completed_rejects_malformed_visibility_values_fail_closed()
     test_public_completed_rejects_non_mapping_metadata_roots()
     test_metadata_record_id_requires_an_explicit_exact_nonempty_string()
+    test_inventory_and_config_use_the_same_exact_id_contract()
     test_inventory_keeps_explicitly_mapped_nonpublic_ids_stale()
     test_candidate_directories_only_exclude_the_exact_quarantine_name()
     test_inventory_ignores_internal_archive_maintenance_directories()

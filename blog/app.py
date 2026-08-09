@@ -265,7 +265,8 @@ def _archive_text(value):
 
 
 def _archive_date(value):
-    value = _archive_text(value)
+    if not isinstance(value, str) or not _re.fullmatch(r"[0-9]{8}", value):
+        return ""
     try:
         return datetime.strptime(value, "%Y%m%d").date().isoformat()
     except ValueError:

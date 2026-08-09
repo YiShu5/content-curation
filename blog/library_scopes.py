@@ -18,6 +18,18 @@ ALLOWED_SCOPES = frozenset({"ai_core", "cross_domain"})
 ARCHIVE_QUARANTINE_DIRECTORY = "_duplicates_quarantine"
 
 
+def _exact_record_id(value: object) -> str | None:
+    """Accept a stable ID only when its stored characters need no cleanup."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or not value.isprintable()
+    ):
+        return None
+    return value
+
+
 def iter_archive_candidate_directories(
     archive_root: str | Path, *, reverse: bool = False
 ) -> tuple[Path, ...]:
@@ -181,10 +193,13 @@ def parse_scope_config(payload: Any, *, source: str = "scope config") -> ScopeCo
             issues.append(ScopeIssue("invalid_record", index, "", f"{source}: records[{index}] must be an object"))
             continue
         raw_id = row.get("id")
-        record_id = raw_id.strip() if isinstance(raw_id, str) else ""
+        exact_id = _exact_record_id(raw_id)
+        record_id = exact_id or ""
         duplicate = False
-        if not record_id:
+        if not isinstance(raw_id, str) or not raw_id:
             issues.append(ScopeIssue("empty_id", index, "", f"{source}: records[{index}].id must be a non-empty string"))
+        elif exact_id is None:
+            issues.append(ScopeIssue("invalid_id", index, "", f"{source}: records[{index}].id must be stored exactly without whitespace or control characters"))
         elif record_id in seen:
             duplicate = True
             issues.append(ScopeIssue("duplicate_id", index, record_id, f"{source}: duplicate mapping ID {record_id}"))
@@ -226,17 +241,20 @@ def is_public_completed(metadata: object) -> bool:
         return False
     if metadata.get("rewrite_complete") is not True:
         return False
-    return metadata.get("is_public") is not False and metadata.get("public") is not False
+    for field_name in ("is_public", "public"):
+        if field_name not in metadata:
+            continue
+        visibility = metadata[field_name]
+        if type(visibility) is not bool or visibility is False:
+            return False
+    return True
 
 
 def metadata_record_id(metadata: object) -> str | None:
     """Return an explicit stable archive ID without normalizing or guessing."""
     if not isinstance(metadata, Mapping):
         return None
-    raw_id = metadata.get("id")
-    if not isinstance(raw_id, str) or not raw_id or raw_id != raw_id.strip():
-        return None
-    return raw_id
+    return _exact_record_id(metadata.get("id"))
 
 
 def inspect_archive_directory(directory: str | Path) -> ArchiveEntry:

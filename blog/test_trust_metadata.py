@@ -172,6 +172,57 @@ def test_loader_and_library_share_public_completed_eligibility_without_rewriting
     assert after == before
 
 
+def test_loader_and_inventory_reject_malformed_visibility_values_without_rewriting_metadata():
+    malformed_values = ("false", "true", 0, 1, None, [], {})
+    entries = {
+        "valid": _complete_metadata(id="valid", title="合法公开内容"),
+    }
+    for field in ("is_public", "public"):
+        for index, value in enumerate(malformed_values):
+            entries[f"bad-{field}-{index}"] = _complete_metadata(
+                id=f"bad-{field}-{index}",
+                title=f"非法可见性 {field} {index}",
+                **{field: value},
+            )
+
+    with _archive_collection_fixture(entries) as metadata_paths:
+        archive_root = next(iter(metadata_paths.values())).parent.parent
+        before = {name: path.read_bytes() for name, path in metadata_paths.items()}
+        records = app_module.load_archive_records()
+        config = library_scopes.parse_scope_config({
+            "version": 1,
+            "records": [{"id": "valid", "scope": "ai_core"}],
+        })
+        report = library_scopes.validate_inventory(config, archive_root)
+        after = {name: path.read_bytes() for name, path in metadata_paths.items()}
+
+    assert [record["id"] for record in records] == ["valid"]
+    assert report.public_completed_ids == ("valid",)
+    assert report.ok
+    assert after == before
+
+
+def test_archive_date_requires_exact_ascii_yyyymmdd_calendar_date():
+    assert app_module._archive_date("20260101") == "2026-01-01"
+    assert app_module._archive_date("20240229") == "2024-02-29"
+
+    invalid_values = (
+        "202671",
+        "2026011",
+        "２０２６０１０１",
+        " 20260101",
+        "20260101 ",
+        "2026-01-01",
+        "20260229",
+        "20261301",
+        "20260001",
+        20260101,
+        None,
+    )
+    for invalid_value in invalid_values:
+        assert app_module._archive_date(invalid_value) == "", invalid_value
+
+
 def test_loader_and_inventory_share_the_exact_quarantine_directory_rule():
     entries = {
         "ordinary": _complete_metadata(id="ordinary", title="普通目录"),
