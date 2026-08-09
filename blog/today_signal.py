@@ -11,6 +11,7 @@
 - 每个主题最多 1 个本地关联；全页最多 1 个外部 YouTube 推荐
 """
 import hashlib
+import html as html_lib
 import ipaddress
 import json
 import os
@@ -3305,8 +3306,25 @@ def _top_news(news, n):
                                        -(x.get("score") or 0)))[:n]
 
 
+_ANSWER_HTML_TAG_NAMES = (
+    "a|abbr|address|area|article|aside|audio|b|base|bdi|bdo|blockquote|"
+    "body|br|button|canvas|caption|cite|code|col|colgroup|data|datalist|"
+    "dd|del|details|dfn|dialog|div|dl|dt|em|embed|fieldset|figcaption|"
+    "figure|footer|form|h1|h2|h3|h4|h5|h6|head|header|hgroup|hr|html|i|"
+    "iframe|img|input|ins|kbd|label|legend|li|link|main|map|mark|menu|"
+    "meta|meter|nav|noscript|object|ol|optgroup|option|output|p|picture|"
+    "pre|progress|q|rp|rt|ruby|s|samp|script|search|section|select|slot|"
+    "small|source|span|strong|style|sub|summary|sup|table|tbody|td|"
+    "template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|wbr"
+)
 _ANSWER_HTML_RE = re.compile(
-    r"<\s*(?:/?\s*[A-Za-z][^>]*|[!?][^>]*)>", re.IGNORECASE
+    rf"<(?:/?(?:{_ANSWER_HTML_TAG_NAMES})(?=[\s/>])[^>]*|"
+    r"/?[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9:._-]+[^>]*|[!?][^>]*)>",
+    re.IGNORECASE,
+)
+_ANSWER_INCOMPLETE_HTML_RE = re.compile(
+    rf"</?(?:{_ANSWER_HTML_TAG_NAMES})(?=[\s/>]|$)|<(?:!--|!doctype|\?)",
+    re.IGNORECASE,
 )
 _ANSWER_SCHEME_URL_RE = re.compile(
     r"(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]{1,31}://", re.IGNORECASE
@@ -3324,18 +3342,68 @@ _ANSWER_BARE_DOMAIN_RE = re.compile(
 _ANSWER_ROOT_PATH_RE = re.compile(
     r"(?<![\w/])/(?![/\s])(?:[A-Za-z0-9._~!$&'()*+,;=:@%-]+/?)+"
 )
+_ANSWER_PROTOCOL_RELATIVE_RE = re.compile(
+    r"(?<![:/])//(?=[A-Za-z0-9\[])[A-Za-z0-9\[\].:_-]+(?:[/#?][^\s]*)?",
+    re.IGNORECASE,
+)
+_ANSWER_LOCALHOST_RE = re.compile(
+    r"(?<![\w.-])localhost(?::\d{1,5}(?:[/#?][^\s]*)?|[/#?][^\s]*)",
+    re.IGNORECASE,
+)
+_ANSWER_IPV4_URL_RE = re.compile(
+    r"(?<![\w.])(?P<host>(?:\d{1,3}\.){3}\d{1,3})"
+    r"(?::\d{1,5}(?:[/#?][^\s]*)?|[/#?][^\s]*)"
+)
+
+
+def _answer_variants(answer):
+    """Expose entity-encoded structures without changing displayed prose."""
+    variants = [answer]
+    current = answer
+    for _ in range(4):
+        decoded = html_lib.unescape(current)
+        if decoded == current:
+            break
+        variants.append(decoded)
+        current = decoded
+    return variants
+
+
+def _has_schemeless_ip_url(value):
+    for match in _ANSWER_IPV4_URL_RE.finditer(value):
+        try:
+            ipaddress.ip_address(match.group("host"))
+        except ValueError:
+            continue
+        return True
+    return False
+
+
+def _has_uncontrolled_answer_reference(answer):
+    patterns = (
+        _ANSWER_HTML_RE,
+        _ANSWER_INCOMPLETE_HTML_RE,
+        _ANSWER_SCHEME_URL_RE,
+        _ANSWER_OPAQUE_URL_RE,
+        _ANSWER_BARE_DOMAIN_RE,
+        _ANSWER_ROOT_PATH_RE,
+        _ANSWER_PROTOCOL_RELATIVE_RE,
+        _ANSWER_LOCALHOST_RE,
+    )
+    for variant in _answer_variants(answer):
+        if any(pattern.search(variant) for pattern in patterns):
+            return True
+        if _has_schemeless_ip_url(variant):
+            return True
+        if re.search(r"!?\[[^\]]+\]\([^\)]+\)", variant):
+            return True
+    return False
 
 
 def validated_answer_text(answer, allowed_citation_ids):
     """Keep prose only when every rendered reference is server-controlled."""
     answer = str(answer or "").strip()
-    if not answer or any(pattern.search(answer) for pattern in (
-        _ANSWER_HTML_RE,
-        _ANSWER_SCHEME_URL_RE,
-        _ANSWER_OPAQUE_URL_RE,
-        _ANSWER_BARE_DOMAIN_RE,
-        _ANSWER_ROOT_PATH_RE,
-    )) or re.search(r"!?\[[^\]]+\]\([^\)]+\)", answer):
+    if not answer or _has_uncontrolled_answer_reference(answer):
         return ""
     allowed = {
         str(citation_id)
@@ -3350,6 +3418,13 @@ def validated_answer_text(answer, allowed_citation_ids):
     if not any(citation_id in allowed for citation_id in re.findall(r"\[(\d+)\]", cleaned)):
         return ""
     return cleaned
+
+
+def _article_citation_url(record_id):
+    record_id = str(record_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}", record_id):
+        return ""
+    return "/article/" + quote(record_id, safe="")
 
 
 def answer_query_bundle(query, lib_results, days=7):
@@ -3373,10 +3448,13 @@ def answer_query_bundle(query, lib_results, days=7):
     library_lines = []
     news_lines = []
     for row in library_materials:
+        article_url = _article_citation_url(row.get("id"))
+        if not article_url:
+            continue
         citation_id = str(len(citation_catalog) + 1)
         citation_catalog[citation_id] = {
             "title": str(row.get("title") or ""),
-            "url": "/article/" + quote(str(row["id"]), safe=""),
+            "url": article_url,
             "source": str(row.get("creator") or row.get("platform") or "深度精选"),
             "published_at": str(row.get("pub_date") or ""),
             "is_external": False,

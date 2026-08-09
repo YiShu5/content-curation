@@ -116,11 +116,38 @@ def test_model_authored_site_path_invalidates_answer():
     }
 
 
+def test_model_authored_protocol_relative_and_local_urls_invalidate_answer():
+    for authored_url in (
+        "//127.0.0.1/private",
+        "//localhost/private",
+        "127.0.0.1/private",
+        "localhost/private",
+    ):
+        assert _generated_bundle(f"去看 {authored_url}。[1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
+def test_encoded_and_incomplete_model_html_invalidates_answer():
+    for authored_html in (
+        "&lt;img src=x&gt;",
+        "&#60;script&#62;bad&#60;/script&#62;",
+        "&#x3c;img src=x&#x3e;",
+        "&amp;lt;img src=x&amp;gt;",
+        "<img src=x",
+    ):
+        assert _generated_bundle(f"{authored_html} 判断。[1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
 def test_normal_version_number_and_valid_marker_remain_allowed():
     bundle = _generated_bundle("Seedance 2.5 已发布。[1]")
+    math_bundle = _generated_bundle("2 < 3，且 5 > 4。[1]")
 
     assert bundle["answer"] == "Seedance 2.5 已发布。[1]"
     assert bundle["citation_ids"] == ["1"]
+    assert math_bundle["answer"] == "2 < 3，且 5 > 4。[1]"
 
 
 def test_result_page_keeps_search_input_and_renders_safe_external_citation_attributes():
@@ -180,6 +207,20 @@ def test_search_route_rejects_model_html_instead_of_rendering_escaped_answer():
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
 
 
+def test_search_route_rejects_entity_encoded_model_html_and_falls_back():
+    hostile_answer = "&lt;img src=x&gt; 有依据的判断。[1]"
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.91)]
+    ), patch.object(
+        today_signal, "answer_query_bundle",
+        return_value=_valid_bundle(hostile_answer), create=True,
+    ):
+        html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
+
+    assert "AI 基于检索材料整理" not in html
+    assert "AI 综合暂不可用，已显示普通搜索结果" in html
+
+
 def test_invalid_server_citation_url_falls_back_to_plain_results():
     bundle = _valid_bundle("不应单独显示。[1]")
     bundle["citations"]["1"]["url"] = "javascript:alert(document.domain)"
@@ -216,10 +257,30 @@ def test_safe_url_enforces_externality_direction():
         "https://attacker.example/path",
         "//attacker.example/path",
         "/\\attacker.example/path",
+        "/article/../admin",
+        "/article/%2e%2e/admin",
+        "/article/%252e%252e/admin",
+        "/article/safe%2fid",
+        "/article/safe%252fid",
+        "/article/safe%5cid",
+        "/article/safe%255cid",
+        "/article/safe%0aid",
+        "/article/safe%250aid",
         "javascript:alert(1)",
         "data:text/html,bad",
     ):
         assert app_module._safe_url(unsafe_internal, external_only=False) == ""
+
+
+def test_malicious_record_id_cannot_create_internal_citation_path():
+    for record_id in ("../admin", "safe/../../admin", "%2e%2e/admin"):
+        record = dict(RECORD, id=record_id)
+        with patch.object(today_signal, "fetch_aihot", return_value=[]), patch.object(
+            today_signal, "_chat_json", return_value={"answer": "判断。[1]"}
+        ):
+            bundle = today_signal.answer_query_bundle("这次发布值得关注吗？", [record])
+
+        assert bundle == {"answer": "", "citation_ids": [], "citations": {}}
 
 
 def test_llm_failure_falls_back_to_plain_results_without_leaking_error():

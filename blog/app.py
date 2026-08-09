@@ -10,7 +10,7 @@ import time
 from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from flask import Flask, render_template, abort, request, send_file, redirect, url_for
@@ -105,6 +105,31 @@ def _render_answer_markdown(text, citations=None):
     return Markup("".join(parser.parts))
 
 
+_ENCODED_PATH_BOUNDARY_RE = _re.compile(
+    r"%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)", _re.IGNORECASE
+)
+
+
+def _safe_internal_path(path):
+    current = path
+    for _ in range(6):
+        if (
+            "\\" in current
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in current)
+            or _ENCODED_PATH_BOUNDARY_RE.search(current)
+            or any(segment in {".", ".."} for segment in current.split("/"))
+        ):
+            return False
+        try:
+            decoded = unquote(current, errors="strict")
+        except (UnicodeDecodeError, UnicodeError, ValueError):
+            return False
+        if decoded == current:
+            return True
+        current = decoded
+    return False
+
+
 def _safe_url(value, *, external_only=False):
     """Return an HTTP(S) external URL or a same-site absolute path, never both."""
     if not isinstance(value, str):
@@ -122,7 +147,11 @@ def _safe_url(value, *, external_only=False):
         ) else ""
     if parsed.scheme or parsed.netloc:
         return ""
-    return value if value.startswith("/") and not value.startswith("//") else ""
+    return value if (
+        value.startswith("/")
+        and not value.startswith("//")
+        and _safe_internal_path(parsed.path)
+    ) else ""
 
 def _strip_markdown(text):
     """剥除 Markdown 符号，返回纯文本（用于摘要预览）"""
