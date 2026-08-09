@@ -217,6 +217,19 @@ def test_landing_css_removes_old_video_and_feature_grid_language():
     assert "-webkit-line-clamp: 3" in source_text
 
 
+def test_landing_thesis_keeps_its_two_line_lockup_on_ultrawide_viewports():
+    _response, html = render_home()
+    source_text = LANDING_CSS.read_text(encoding="utf-8")
+
+    assert '<span class="landing-thesis-line-lock">不是看过，</span>' in html
+    assert '<span class="landing-thesis-line-lock">而是<em>留下</em>。</span>' in html
+    assert "font: 900 clamp(39px, 4vw, 48px)/1.25 var(--font-serif)" in source_text
+    line_lock_rule = re.search(r"\.landing-thesis-line-lock\s*\{([^}]+)\}", source_text)
+    assert line_lock_rule
+    assert "display: block" in line_lock_rule.group(1)
+    assert "white-space: nowrap" in line_lock_rule.group(1)
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:

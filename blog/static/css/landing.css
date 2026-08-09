@@ -114,8 +114,13 @@ body.landing-page > main.container {
 
 .landing-thesis h1 {
   margin: 0;
-  font: 900 clamp(39px, 4vw, 55px)/1.25 var(--font-serif);
+  font: 900 clamp(39px, 4vw, 48px)/1.25 var(--font-serif);
   letter-spacing: -.06em;
+}
+
+.landing-thesis-line-lock {
+  display: block;
+  white-space: nowrap;
 }
 
 .landing-thesis h1 em {
