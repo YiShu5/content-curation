@@ -3318,8 +3318,9 @@ _ANSWER_OPAQUE_URL_RE = re.compile(
 )
 _ANSWER_URL_LEFT_TRIM = "([{<'\"\u2018\u201c《【"
 _ANSWER_URL_RIGHT_TRIM = ".,;!)]}>'\"\u2019\u201d，。！？；、》】"
-_ANSWER_NETWORK_BOUNDARY = "([{<'\"\u2018\u201c，。！？：；、—《【"
-_ANSWER_NETWORK_TOKEN_END = "<>\"'\u2018\u2019\u201c\u201d，。！？；、）】》"
+_ANSWER_NETWORK_BOUNDARY = "=([{<'\"\u2018\u201c，。！？：；、—《【"
+_ANSWER_NETWORK_TOKEN_END = "?#<>\"'\u2018\u2019\u201c\u201d，。！？；、）】》"
+_ANSWER_TAG_BOUNDARY = "=([{<'\"\u2018\u201c，。！？：；、—《【"
 
 
 def _answer_variants(answer):
@@ -3362,8 +3363,32 @@ def _has_html_tag_open(value):
                 and (value[cursor].isalnum() or value[cursor] in ":._-")
             ):
                 cursor += 1
-            if cursor == len(value) or value[cursor].isspace() or value[cursor] in "/>":
+            before = value[position - 1] if position else ""
+            if cursor < len(value) and value[cursor] == ">":
                 return True
+            if (
+                cursor < len(value)
+                and (value[cursor].isspace() or value[cursor] == "/")
+                and value.find(">", cursor) >= 0
+            ):
+                return True
+            if not before or before.isspace() or before in _ANSWER_TAG_BOUNDARY:
+                return True
+            if cursor < len(value) and value[cursor] == "/":
+                return True
+            if cursor < len(value) and value[cursor].isspace():
+                remainder = value[cursor:].lstrip()
+                attr_end = 0
+                while attr_end < len(remainder) and (
+                    remainder[attr_end].isascii()
+                    and (
+                        remainder[attr_end].isalnum()
+                        or remainder[attr_end] in ":._-"
+                    )
+                ):
+                    attr_end += 1
+                if attr_end:
+                    return True
         start = position + 1
 
 
@@ -3383,7 +3408,7 @@ def _bounded_percent_decode(value):
         return None
 
 
-def _ascii_dns_host(host, *, allow_single_label):
+def _ascii_dns_host(host):
     host = str(host or "").rstrip(".")
     if not host or len(host) > 253:
         return False
@@ -3401,7 +3426,7 @@ def _ascii_dns_host(host, *, allow_single_label):
     if len(ascii_host) > 253:
         return False
     labels = ascii_host.split(".")
-    if not allow_single_label and len(labels) < 2:
+    if len(labels) < 2:
         return False
     for label in labels:
         if (
@@ -3412,12 +3437,10 @@ def _ascii_dns_host(host, *, allow_single_label):
             or not all(char.isalnum() or char == "-" for char in label)
         ):
             return False
-    if len(labels) == 1:
-        return any(char.isalpha() for char in labels[0])
     return any(char.isalpha() for char in labels[-1])
 
 
-def _is_url_authority(token, *, allow_single_label):
+def _is_url_authority(token):
     decoded = _bounded_percent_decode(token)
     if decoded is None:
         return "%" in token
@@ -3435,7 +3458,7 @@ def _is_url_authority(token, *, allow_single_label):
         parsed.port
     except (TypeError, ValueError, UnicodeError):
         return False
-    return _ascii_dns_host(host, allow_single_label=allow_single_label)
+    return _ascii_dns_host(host)
 
 
 def _answer_tokens(value):
@@ -3460,20 +3483,16 @@ def _has_network_path_url(value):
             start = position + 2
             continue
         cursor = position + 2
-        if cursor >= len(value) or value[cursor].isspace():
+        while cursor < len(value) and value[cursor] == "/":
+            cursor += 1
+        if (
+            cursor >= len(value)
+            or value[cursor].isspace()
+            or value[cursor] in _ANSWER_NETWORK_TOKEN_END
+        ):
             start = cursor
             continue
-        end = cursor
-        while (
-            end < len(value)
-            and not value[end].isspace()
-            and value[end] not in _ANSWER_NETWORK_TOKEN_END
-        ):
-            end += 1
-        token = value[cursor:end]
-        if _is_url_authority(token, allow_single_label=True):
-            return True
-        start = position + 2
+        return True
 
 
 def _has_bare_url_token(value):
@@ -3485,7 +3504,7 @@ def _has_bare_url_token(value):
             if len(token) > 1 and not token[1].isspace():
                 return True
             continue
-        if _is_url_authority(token, allow_single_label=False):
+        if _is_url_authority(token):
             return True
     return False
 

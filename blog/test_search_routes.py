@@ -141,6 +141,19 @@ def test_unicode_percent_encoded_and_ipv6_network_paths_invalidate_answer():
         }
 
 
+def test_network_path_syntax_rejects_unusual_authorities_and_slash_runs():
+    for authored_url in (
+        "//2130706433/private",
+        "//127.1/private",
+        "//0177.0.0.1/private",
+        "///evil.example/private",
+        "url=//evil.example/path",
+    ):
+        assert _generated_bundle(f"去看 {authored_url}。[1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
 def test_encoded_and_incomplete_model_html_invalidates_answer():
     for authored_html in (
         "&lt;img src=x&gt;",
@@ -163,6 +176,8 @@ def test_unknown_svg_mathml_and_deeply_encoded_html_invalidate_answer():
         "<math><mi>x</mi></math>",
         "<unknown data-x=1>",
         "<svg onload=bad",
+        "text<svg onload=bad",
+        "text<a hidden",
         "&lt;svg onload=bad&gt;",
         deeply_encoded,
     ):
@@ -175,11 +190,21 @@ def test_normal_version_number_and_valid_marker_remain_allowed():
     bundle = _generated_bundle("Seedance 2.5 已发布。[1]")
     math_bundle = _generated_bundle("2 < 3，且 5 > 4。[1]")
     integer_division_bundle = _generated_bundle("10//2=5。[1]")
+    spaced_division_bundle = _generated_bundle("10 // 2 = 5。[1]")
+    compact_variable_bundle = _generated_bundle("x<y，p<a。[1]")
+    compact_x_bundle = _generated_bundle("x<y [1]")
+    compact_p_bundle = _generated_bundle("p<a [1]")
+    chained_comparison_bundle = _generated_bundle("x<y，z>0。[1]")
 
     assert bundle["answer"] == "Seedance 2.5 已发布。[1]"
     assert bundle["citation_ids"] == ["1"]
     assert math_bundle["answer"] == "2 < 3，且 5 > 4。[1]"
     assert integer_division_bundle["answer"] == "10//2=5。[1]"
+    assert spaced_division_bundle["answer"] == "10 // 2 = 5。[1]"
+    assert compact_variable_bundle["answer"] == "x<y，p<a。[1]"
+    assert compact_x_bundle["answer"] == "x<y [1]"
+    assert compact_p_bundle["answer"] == "p<a [1]"
+    assert chained_comparison_bundle["answer"] == "x<y，z>0。[1]"
 
 
 def test_long_dotted_nonmatch_is_linear_bounded_and_overlong_answer_fails_closed():
