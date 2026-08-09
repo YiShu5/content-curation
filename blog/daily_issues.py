@@ -52,6 +52,9 @@ _NOVELTY_TRACKING_QUERY_KEYS = {
     "mc_cid",
     "mc_eid",
 }
+_NOVELTY_ASCII_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
 
 _TOPIC_FIELDS = (
     "topic_id",
@@ -125,6 +128,33 @@ def validate_issue_date(value: str) -> str:
     return normalized
 
 
+def _normalize_novelty_percent_escapes(segment):
+    """Decode ASCII unreserved bytes and uppercase every other valid escape."""
+    value = str(segment or "")
+    result = []
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char != "%":
+            result.append(char)
+            index += 1
+            continue
+        if (
+            index + 2 >= len(value)
+            or not re.fullmatch(r"[0-9A-Fa-f]{2}", value[index + 1:index + 3])
+        ):
+            return None
+        byte = int(value[index + 1:index + 3], 16)
+        decoded = chr(byte)
+        result.append(
+            decoded
+            if decoded in _NOVELTY_ASCII_UNRESERVED
+            else f"%{byte:02X}"
+        )
+        index += 3
+    return "".join(result)
+
+
 def _novelty_path_segment_kind(segment):
     """Return dot/dot-dot/normal, or None for an ambiguous unsafe segment."""
     current = str(segment or "")
@@ -135,6 +165,8 @@ def _novelty_path_segment_kind(segment):
     # Decode only to detect hidden separators, controls, and dot segments. The
     # original segment remains the identity for every other reserved value.
     for _ in range(len(current) + 1):
+        if _normalize_novelty_percent_escapes(current) is None:
+            return None
         if current in {".", ".."}:
             return current
         if not re.search(r"%[0-9A-Fa-f]{2}", current):
@@ -176,7 +208,10 @@ def _normalize_novelty_path(path):
             if result:
                 result.pop()
             continue
-        result.append(segment)
+        normalized_segment = _normalize_novelty_percent_escapes(segment)
+        if normalized_segment is None:
+            return ""
+        result.append(normalized_segment)
     normalized = ("/" if absolute else "") + "/".join(result)
     return normalized or "/"
 
@@ -691,7 +726,7 @@ class DailyIssueStore:
         # canonical_url is redundant derived data. Trust it only when it agrees
         # with the explicit URL under this gate's conservative normalization;
         # otherwise a forged or lossy value must not hide the raw identity.
-        if canonical_url and (not raw_url or canonical_url == raw_url):
+        if raw_url and canonical_url == raw_url:
             identities.add(f"url:{canonical_url}")
         source_id = str(row.get("source_id") or "").strip()
         if source_id:

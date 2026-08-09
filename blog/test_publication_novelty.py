@@ -120,6 +120,32 @@ def test_same_raw_url_cannot_be_hidden_by_forged_canonical_url_and_id():
         )))
 
 
+def test_invalid_raw_url_cannot_fall_back_to_forged_canonical_or_write():
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        store = DailyIssueStore(root, "Asia/Shanghai")
+        publish(store, "2026-08-08", topic(
+            "topic-same",
+            "https://official.example/releases/current",
+            source_id="evidence-real",
+        ))
+        previous_path = root / "2026-08-08.json"
+        previous_bytes = previous_path.read_bytes()
+        candidate = topic(
+            "topic-same",
+            "https://official.example/releases/archive%2f..%2fcurrent",
+            canonical_url="https://official.example/claimed-new",
+            source_id="evidence-forged",
+        )
+        before = deepcopy(candidate)
+
+        assert_rejected(lambda: publish(store, "2026-08-09", candidate))
+
+        assert candidate == before
+        assert previous_path.read_bytes() == previous_bytes
+        assert store.get("2026-08-09") is None
+
+
 def test_business_ref_query_values_remain_distinct_new_evidence():
     with TemporaryDirectory() as tmp:
         store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
@@ -222,6 +248,55 @@ def test_novelty_url_normalizer_rejects_every_hidden_separator_and_control():
     assert _canonicalize_novelty_url("https://official.example/a/%3Fb").endswith(
         "/a/%3Fb"
     )
+
+
+def test_ascii_unreserved_percent_encoding_is_the_same_evidence_identity():
+    variants = (
+        (
+            "https://official.example/releases/current",
+            "https://official.example/releases/%63urrent",
+        ),
+        (
+            "https://official.example/releases/~current",
+            "https://official.example/releases/%7ecurrent",
+        ),
+        (
+            "https://official.example/releases/A-current",
+            "https://official.example/releases/%41%2Dcurrent",
+        ),
+    )
+    for index, (previous_url, candidate_url) in enumerate(variants):
+        with TemporaryDirectory() as tmp:
+            store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+            publish(store, "2026-08-08", topic(
+                "topic-same", previous_url, source_id=f"previous-{index}",
+            ))
+            assert_rejected(lambda: publish(store, "2026-08-09", topic(
+                "topic-same", candidate_url, source_id=f"candidate-{index}",
+            )))
+
+
+def test_reserved_escapes_only_normalize_hex_case_and_remain_reserved():
+    upper = _canonicalize_novelty_url(
+        "https://official.example/releases/%3Fmode"
+    )
+    lower = _canonicalize_novelty_url(
+        "https://official.example/releases/%3fmode"
+    )
+    literal_query = _canonicalize_novelty_url(
+        "https://official.example/releases/?mode"
+    )
+
+    assert upper == lower
+    assert upper.endswith("/releases/%3Fmode")
+    assert upper != literal_query
+
+
+def test_malformed_percent_escapes_fail_closed():
+    for path in ("%", "%2", "%GGcurrent", "%3Gcurrent"):
+        assert _canonicalize_novelty_url(
+            f"https://official.example/releases/{path}"
+        ) == ""
 
 
 def test_normal_distinct_paths_remain_new_evidence():
