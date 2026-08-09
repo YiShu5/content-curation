@@ -248,9 +248,25 @@ def _canonicalize_novelty_url(value):
     if ":" in host:
         host = f"[{host}]"
     netloc = f"{host}:{port}" if port is not None else host
+    if _normalize_novelty_percent_escapes(parsed.query) is None:
+        return ""
+    try:
+        parsed_query = parse_qsl(
+            parsed.query,
+            keep_blank_values=True,
+            encoding="utf-8",
+            errors="strict",
+        )
+    except (UnicodeDecodeError, ValueError):
+        return ""
+    if any(
+        any(ord(char) < 32 or ord(char) == 127 for char in key + val)
+        for key, val in parsed_query
+    ):
+        return ""
     query = [
         (key, val)
-        for key, val in parse_qsl(parsed.query, keep_blank_values=True)
+        for key, val in parsed_query
         if not key.lower().startswith("utm_")
         and key.lower() not in _NOVELTY_TRACKING_QUERY_KEYS
     ]

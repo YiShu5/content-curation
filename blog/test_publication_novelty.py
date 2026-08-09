@@ -299,6 +299,83 @@ def test_malformed_percent_escapes_fail_closed():
         ) == ""
 
 
+def test_malformed_or_unsafe_queries_fail_closed_for_keys_and_values():
+    unsafe_queries = (
+        "ref=%",
+        "ref=%2",
+        "ref=%GG",
+        "%=value",
+        "%2=value",
+        "%GG=value",
+        "%0Akey=value",
+        "key=%00",
+        "key=%7F",
+        "key=%FF",
+        "%FFkey=value",
+        "key=%C3%28",
+    )
+    for query in unsafe_queries:
+        assert _canonicalize_novelty_url(
+            f"https://official.example/releases/current?{query}"
+        ) == ""
+
+
+def test_legal_query_semantics_and_reserved_escapes_are_preserved():
+    normalized = _canonicalize_novelty_url(
+        "https://official.example/releases/current?"
+        "ref=model%3fpreview&source=docs%2fapi&from=home&utm_source=feed"
+    )
+    reserved_key = _canonicalize_novelty_url(
+        "https://official.example/releases/current?"
+        "ref%3fkind=value%2fpart"
+    )
+
+    assert normalized.endswith(
+        "?ref=model%3Fpreview&source=docs%2Fapi&from=home"
+    )
+    assert reserved_key.endswith("?ref%3Fkind=value%2Fpart")
+
+
+def test_unsafe_query_cannot_be_forged_as_new_evidence_or_write():
+    unsafe_queries = (
+        "ref=%",
+        "ref=%2",
+        "ref=%GG",
+        "%=value",
+        "%2=value",
+        "%GG=value",
+        "%0Akey=value",
+        "key=%00",
+        "key=%7F",
+        "key=%FF",
+        "%FFkey=value",
+    )
+    for index, query in enumerate(unsafe_queries):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = DailyIssueStore(root, "Asia/Shanghai")
+            publish(store, "2026-08-08", topic(
+                "topic-same",
+                "https://official.example/releases/current",
+                source_id="evidence-real",
+            ))
+            previous_path = root / "2026-08-08.json"
+            previous_bytes = previous_path.read_bytes()
+            candidate = topic(
+                "topic-same",
+                f"https://official.example/releases/current?{query}",
+                canonical_url=f"https://official.example/claimed-new-{index}",
+                source_id=f"evidence-forged-{index}",
+            )
+            before = deepcopy(candidate)
+
+            assert_rejected(lambda: publish(store, "2026-08-09", candidate))
+
+            assert candidate == before
+            assert previous_path.read_bytes() == previous_bytes
+            assert store.get("2026-08-09") is None
+
+
 def test_normal_distinct_paths_remain_new_evidence():
     with TemporaryDirectory() as tmp:
         store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
