@@ -110,6 +110,8 @@ def test_generic_ascii_schemes_and_encoded_variants_fail_closed():
         "ssh:2130706433 [1]",
         "custom:payload [1]",
         "SSH:PAYLOAD [1]",
+        "-custom:payload [1]",
+        "_custom:payload [1]",
         "s%73h:2130706433 [1]",
         "custom%3Apayload [1]",
         "ssh&#58;2130706433 [1]",
@@ -188,6 +190,9 @@ def test_bare_ascii_and_idna_domains_fail_closed_without_slashes():
         "【evil.example】[1]",
         "evil.example:8443 [1]",
         "evil.example:99999 [1]",
+        "-evil.example [1]",
+        "evil.example- [1]",
+        "valid-internal-hyphen.example [1]",
         "例子.测试 [1]",
         "evil．example [1]",
         "evil｡example [1]",
@@ -199,6 +204,9 @@ def test_bare_ascii_and_idna_domains_fail_closed_without_slashes():
         "24:00 [1]",
         "23:60 [1]",
         "12:30.evil.example [1]",
+        "12:30.evil [1]",
+        "12:30:45 [1]",
+        "今天12:30.evil [1]",
     ):
         assert today_signal.validated_answer_text(answer, ["1"]) == ""
 
@@ -209,6 +217,7 @@ def test_normal_prose_version_markdown_and_citations_remain_allowed():
         "今天发布新模型。结果值得关注。[1]",
         "例子。测试只是两个中文词。[1]",
         "今天 12:30 发布。[1]",
+        "今天 12:30。发布。[1]",
         "会议时间 08:35。[1]",
         "今天从 00:00 开始。[1]",
         "今天到 23:59 结束。[1]",
@@ -222,6 +231,8 @@ def test_normal_prose_version_markdown_and_citations_remain_allowed():
 def test_markdown_links_remain_fail_closed_without_literal_slashes():
     for answer in (
         "参考 [任意链接](opaque-reference) [1]",
+        "参考 [](opaque-reference) [1]",
+        "参考 [a [b]](opaque-reference) [1]",
         "参考 [任意链接][ref]\n\n[ref]: opaque-reference [1]",
         "参考 [任意链接][]\n\n[任意链接]: opaque-reference [1]",
     ):
@@ -310,7 +321,7 @@ def test_search_route_rejects_entity_encoded_model_html_and_falls_back():
 
 
 def test_search_route_rejects_bare_model_domain_and_keeps_plain_results():
-    hostile_answer = "网址：evil.example [1]"
+    hostile_answer = "-evil.example [1]"
     with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
         embeddings, "search", return_value=[(RECORD, 0.91)]
     ), patch.object(
@@ -319,7 +330,7 @@ def test_search_route_rejects_bare_model_domain_and_keeps_plain_results():
     ):
         html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
 
-    assert "evil.example" not in html
+    assert "-evil.example" not in html
     assert 'href="https://evil.example"' not in html
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
     assert RECORD["title"] in html

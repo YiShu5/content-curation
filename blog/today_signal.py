@@ -3309,19 +3309,15 @@ def _top_news(news, n):
 
 _ANSWER_MAX_CHARS = 12_000
 _ANSWER_DECODE_ROUNDS = 6
-_ANSWER_SCHEME_RE = re.compile(
-    r"(?<![A-Za-z0-9_.+-])[A-Za-z][A-Za-z0-9+.-]*:",
-    re.IGNORECASE,
-)
 _ANSWER_NUMERIC_HOST_RE = re.compile(
     r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
     r"(?:\.(?:0[xX][0-9A-Fa-f]+|[0-9]+)){0,3}\Z"
 )
 _ANSWER_BRACKETED_IP_RE = re.compile(r"\[([0-9A-Fa-f:.]+)\](?::[0-9]+)?")
-_ANSWER_MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]\n]+\]\([^\)\n]+\)")
-_ANSWER_MARKDOWN_REFERENCE_RE = re.compile(r"!?\[[^\]\n]+\]\[[^\]\n]*\]")
 _ANSWER_MARKDOWN_DEFINITION_RE = re.compile(r"(?m)^[ \t]{0,3}\[[^\]\n]+\]:")
 _ANSWER_IDNA_DOT_TRANSLATION = str.maketrans({"．": ".", "｡": "."})
+_ANSWER_TIME_BOUNDARIES = frozenset("，。！？；：、")
+_ANSWER_TIME_RE = re.compile(r"(?<![0-9])([0-9]{2}):([0-9]{2})")
 _ANSWER_CITATION_RE = re.compile(r"\[(\d+)\]")
 
 
@@ -3418,13 +3414,26 @@ def _is_time_of_day(candidate):
     )
 
 
+def _has_time_with_unsafe_suffix(value):
+    for match in _ANSWER_TIME_RE.finditer(value):
+        if int(match.group(1)) > 23 or int(match.group(2)) > 59:
+            continue
+        if match.end() == len(value):
+            continue
+        suffix = value[match.end()]
+        if suffix.isspace() or suffix in _ANSWER_TIME_BOUNDARIES:
+            continue
+        return True
+    return False
+
+
 def _has_bare_domain(value):
     for candidate in _iter_bare_domain_candidates(value):
         if _is_time_of_day(candidate):
             continue
         host = candidate.rsplit(":", 1)[0]
         has_numeric_port = host != candidate
-        host = host.translate(_ANSWER_IDNA_DOT_TRANSLATION).lstrip(".")
+        host = host.translate(_ANSWER_IDNA_DOT_TRANSLATION).strip(".-")
         if has_numeric_port and _ANSWER_NUMERIC_HOST_RE.fullmatch(host):
             return True
         if "." not in host and host.casefold() != "localhost":
@@ -3444,6 +3453,24 @@ def _has_bracketed_ip_host(value):
     return False
 
 
+def _has_ascii_scheme(value):
+    cursor = 0
+    while cursor < len(value):
+        char = value[cursor]
+        if not (char.isascii() and char.isalpha()):
+            cursor += 1
+            continue
+        cursor += 1
+        while cursor < len(value):
+            char = value[cursor]
+            if not (char.isascii() and (char.isalnum() or char in "+.-")):
+                break
+            cursor += 1
+        if cursor < len(value) and value[cursor] == ":":
+            return True
+    return False
+
+
 def _has_uncontrolled_answer_reference(answer):
     variants = _answer_variants(answer)
     if variants is None:
@@ -3451,13 +3478,15 @@ def _has_uncontrolled_answer_reference(answer):
     for variant in variants:
         if any(delimiter in variant for delimiter in "<>/\\"):
             return True
-        if _ANSWER_SCHEME_RE.search(variant):
+        if _has_ascii_scheme(variant):
+            return True
+        if _has_time_with_unsafe_suffix(variant):
             return True
         if _has_bare_domain(variant) or _has_bracketed_ip_host(variant):
             return True
         if (
-            _ANSWER_MARKDOWN_LINK_RE.search(variant)
-            or _ANSWER_MARKDOWN_REFERENCE_RE.search(variant)
+            "](" in variant
+            or "][" in variant
             or _ANSWER_MARKDOWN_DEFINITION_RE.search(variant)
         ):
             return True
