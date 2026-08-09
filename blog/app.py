@@ -240,6 +240,81 @@ def _issue_store():
     )
 
 
+_HOMEPAGE_LIBRARY_THEMES = (
+    {
+        "slug": "security",
+        "title": "AI 安全治理",
+        "image": "home-library-security.png",
+        "keywords": ("安全", "风险", "治理", "攻击", "评估"),
+        "description": "安全作为能力的边界条件，决定了可被允许的未来形态。",
+    },
+    {
+        "slug": "agency",
+        "title": "智能体自主性",
+        "image": "home-library-agency.png",
+        "keywords": ("智能体", "agent", "自主", "代理"),
+        "description": "自主性不是走得更快，而是更长远的责任分配设计。",
+    },
+    {
+        "slug": "trust",
+        "title": "技术与社会信任",
+        "image": "home-library-trust.png",
+        "keywords": ("信任", "透明", "问责", "社会"),
+        "description": "信任的建立，来自持续、可验证的透明度。",
+    },
+    {
+        "slug": "growth",
+        "title": "个人成长与认知",
+        "image": "home-library-growth.png",
+        "keywords": ("成长", "认知", "学习", "决策"),
+        "description": "认知资产的复利，源自持续记录与结构化连接。",
+    },
+)
+
+
+def _homepage_library_themes(records):
+    """把本地内容库投影到四个长期主题；只报真实命中数。"""
+    result = []
+    for theme in _HOMEPAGE_LIBRARY_THEMES:
+        count = 0
+        for record in records:
+            corpus = " ".join(str(record.get(field) or "") for field in (
+                "title", "original_title", "summary", "topic", "key_insights", "why_watch"
+            )).lower()
+            if any(keyword.lower() in corpus for keyword in theme["keywords"]):
+                count += 1
+        result.append({key: value for key, value in theme.items() if key != "keywords"} | {"count": count})
+    return result
+
+
+def _homepage_archive_entries(issues):
+    """优先用往期首要判断；历史不足时用本期次要判断补足版面。"""
+    entries = []
+    for issue in issues[1:4]:
+        topics = issue.get("topics") or []
+        if not topics:
+            continue
+        lead = topics[0]
+        entries.append({
+            "date": issue.get("issue_date", ""),
+            "judgment": lead.get("why_ranked") or lead.get("what_happened") or lead.get("title", ""),
+            "label": lead.get("category") or "今日判断",
+            "url": f"/daily/{issue.get('issue_date', '')}",
+        })
+    if issues and len(entries) < 3:
+        current = issues[0]
+        for topic in (current.get("topics") or [])[1:]:
+            entries.append({
+                "date": current.get("issue_date", ""),
+                "judgment": topic.get("why_ranked") or topic.get("what_happened") or topic.get("title", ""),
+                "label": topic.get("category") or "今日判断",
+                "url": f"/daily/{current.get('issue_date', '')}#topic-{topic.get('topic_id', '')}",
+            })
+            if len(entries) == 3:
+                break
+    return entries[:3]
+
+
 def _local_now():
     return datetime.now(ZoneInfo(app.config["BLOG_TIMEZONE"]))
 
@@ -468,15 +543,19 @@ def admin_daily_revise(issue_date):
 
 @app.route("/")
 def index():
-    # 首页只做一件事：当天的简报（一屏三条），深度库整体在 /library
+    # 首页是一张由真实简报与真实内容库组成的数字报纸。
     store = _issue_store()
-    issue = store.latest()
+    issues = store.list_issues()
+    issue = issues[0] if issues else None
     unrecoverable = store.unrecoverable_dates()
     daily_error = ""
     if unrecoverable and (not issue or max(unrecoverable) >= issue["issue_date"]):
         issue = None
         daily_error = "最新一期暂时无法读取，请稍后再试。"
-    return render_template("index.html", library_count=len(load_archive_records()),
+    records = load_archive_records()
+    return render_template("index.html", library_count=len(records),
+                           archive_entries=_homepage_archive_entries(issues),
+                           library_themes=_homepage_library_themes(records),
                            **_issue_view(issue, is_home=True, daily_error=daily_error))
 
 

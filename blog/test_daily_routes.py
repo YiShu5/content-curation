@@ -145,9 +145,12 @@ def test_home_uses_latest_published_issue_not_signal_cache():
         publish_fixture(store, "2026-07-11", "最新主题")
         response = client.get("/")
         html = response.get_data(as_text=True)
+        current_issue_html, archive_and_libraries_html = html.split('id="cognition-archive"', 1)
+        archive_html, _ = archive_and_libraries_html.split('id="topic-libraries"', 1)
     assert response.status_code == 200
     assert "最新主题" in html
-    assert "旧主题" not in html
+    assert "旧主题" not in current_issue_html
+    assert "旧主题" in archive_html
     assert "AI HOT" not in html
     assert "加入首页判断" not in html
     assert "先不加" not in html
@@ -235,7 +238,7 @@ def test_home_reuses_main_line_as_observation_and_keeps_full_note_on_dated_page(
         )
         home = client.get("/").get_data(as_text=True)
         dated = client.get("/daily/2026-07-11").get_data(as_text=True)
-    assert "接下来继续观察" in home and "都在围绕算力展开" in home
+    assert "接下来观察什么" in home and "都在围绕算力展开" in home
     assert "今日主线" not in home  # 首页只留一条判断，不再叠加信息层
     assert "主编手记" not in home and "一段人工手记。" not in home
     assert "当日主线" in dated and "都在围绕算力展开" in dated

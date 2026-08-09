@@ -48,15 +48,56 @@ def test_home_renders_one_quiet_cognition_target_and_clipping_action():
     text = re.sub(r"<[^>]+>", "", html)
     assert response.status_code == 200
     assert 'class="daily-page landing-page"' in html
-    assert "降噪，不是让你看得更少" in text
-    assert "而是让重要的信息，留下来" in text
-    assert "每天只留下一个值得长期记住的判断" in text
-    assert "今日认知" in text
-    assert "今天带走这一句" in text
+    assert "不是看过" in text
+    assert "而是留下" in text
+    assert "每天沉淀一个" in text
+    assert "发生了什么" in text
+    assert "为什么重要" in text
     assert 'id="cognitionClippingButton"' in html
     assert ">生成我的认知剪报<" in html
-    assert "保存到相册，再发给需要的人" in text
+    assert "可生成认知剪报" in text
     assert html.count('id="cognitionClippingButton"') == 1
+
+
+def test_home_uses_approved_newspaper_sections_in_order():
+    response, html = render_three_topic_home()
+    text = re.sub(r"<[^>]+>", "", html)
+    assert response.status_code == 200
+    markers = (
+        'class="landing-newspaper-hero"',
+        'id="today-news"',
+        'id="cognition-archive"',
+        'id="topic-libraries"',
+    )
+    positions = [html.index(marker) for marker in markers]
+    assert positions == sorted(positions)
+    assert "不是看过" in text
+    assert "而是留下" in text
+    assert "发生了什么" in html
+    assert "为什么重要" in html
+    assert "接下来观察什么" in html
+
+
+def test_home_has_archive_header_action_and_four_truthful_theme_libraries():
+    _response, html = render_home()
+    assert 'href="#cognition-archive"' in html
+    assert "个人认知档案馆" in html
+    assert html.count('class="landing-theme-card"') == 4
+    for label in (
+        "AI 安全治理",
+        "智能体自主性",
+        "技术与社会信任",
+        "个人成长与认知",
+    ):
+        assert label in html
+    for asset in (
+        "home-observatory.png",
+        "home-library-security.png",
+        "home-library-agency.png",
+        "home-library-trust.png",
+        "home-library-growth.png",
+    ):
+        assert asset in html
 
 
 def test_home_uses_top_topic_judgment_as_takeaway_and_observation():
@@ -64,17 +105,32 @@ def test_home_uses_top_topic_judgment_as_takeaway_and_observation():
     assert "今日必读可能影响下一步判断。" in html
     assert "接下来要观察的风险边界。" in html
     assert 'id="cognitionSharePayload"' in html
-    assert "今天带走这一句" in html
-    assert "接下来继续观察" in html
+    assert "为什么重要" in html
+    assert "接下来观察什么" in html
+
+
+def test_archive_card_does_not_repeat_model_release_tag():
+    with issue_client() as (client, store, _root):
+        lead = topic("模型发布主题", topic_id="topic-1", rank=1)
+        lead["category"] = "模型发布"
+        store.publish(
+            "2026-07-11",
+            [lead],
+            [],
+            now=datetime.fromisoformat("2026-07-11T09:00:00-07:00"),
+        )
+        html = client.get("/").get_data(as_text=True)
+    archive_html = html.split('id="cognition-archive"', 1)[1].split('id="topic-libraries"', 1)[0]
+    assert archive_html.count("<span>#模型发布</span>") == 1
 
 
 def test_home_keeps_secondary_topics_compact_and_after_primary_judgment():
     _response, html = render_three_topic_home()
-    assert "如果你还想继续看" in html
+    assert "今日要闻" in html
     assert "继续看二" in html
     assert "继续看三" in html
-    assert html.index("今天带走这一句") < html.index("如果你还想继续看")
-    assert 'class="landing-secondary-row"' in html
+    assert html.index("为什么重要") < html.index("今日要闻")
+    assert 'class="landing-news-item"' in html
 
 
 def test_home_keeps_empty_state_and_library_entry_available():
@@ -91,13 +147,10 @@ def test_home_keeps_empty_state_and_library_entry_available():
 def test_home_closes_with_less_but_reusable_value_and_quiet_loop():
     _response, html = render_home()
     text = re.sub(r"<[^>]+>", "", html)
-    assert "少即是多，但更重要的是" in text
-    assert "让少数真正重要的内容" in text
-    assert "持续为你创造价值" in text
-    assert "01 发现与筛选" in html
-    assert "02 今日判断" in html
-    assert "03 深度内容库" in html
-    assert "04 反馈回流" in html
+    assert "我的认知档案" in text
+    assert "把今天的判断，接回过去的认知脉络" in text
+    assert "四个长期主题库" in text
+    assert "构建你的长期知识底座" in text
 
 
 def test_home_loads_landing_assets_only_through_template_contract():
@@ -117,6 +170,9 @@ def test_landing_script_supports_dialog_download_copy_share_and_fallbacks():
     assert "preview.complete && preview.naturalWidth === 0" in source_text
     assert "cognitionCopyFallback" in source_text
     assert "copyFallback.select()" in source_text
+    assert "originalDownloadLabel" in source_text
+    assert "已开始保存" in source_text
+    assert "localStorage" not in source_text
 
 
 def test_native_share_preparation_failure_keeps_valid_preview_visible():
@@ -146,12 +202,19 @@ def test_home_has_one_cognition_share_dialog_with_complete_actions():
 
 def test_landing_css_removes_old_video_and_feature_grid_language():
     source_text = LANDING_CSS.read_text(encoding="utf-8")
-    assert ".landing-cognition" in source_text
-    assert ".landing-takeaway" in source_text
-    assert ".landing-closing" in source_text
+    assert ".landing-newspaper-hero" in source_text
+    assert ".landing-news" in source_text
+    assert ".landing-archive" in source_text
+    assert ".landing-theme-grid" in source_text
     assert ".landing-hero-media" not in source_text
     assert ".brand-workflow" not in source_text
     assert "linear-gradient" not in source_text
+    theme_image_rule = re.search(r"\.landing-theme-card img\s*\{([^}]+)\}", source_text)
+    assert theme_image_rule
+    assert "height: auto" in theme_image_rule.group(1)
+    assert "clamp(42px, 5vw, 62px)" in source_text
+    assert "right: -35px" in source_text
+    assert "-webkit-line-clamp: 3" in source_text
 
 
 if __name__ == "__main__":

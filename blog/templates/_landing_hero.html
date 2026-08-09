@@ -1,64 +1,41 @@
-<section class="landing-cognition" aria-labelledby="landingHeroTitle">
-  <div class="landing-thesis">
-    <p class="landing-edition">{% if issue %}{{ issue.issue_date|replace('-', '.') }}{% else %}NOISEFILTER · 降噪{% endif %}</p>
-    <h1 id="landingHeroTitle">
-      降噪，不是让你<br>看得更少。
-      <span>而是让重要的信息，<br><em>留下来。</em></span>
-    </h1>
-    <p class="landing-thesis-copy">每天只留下一个值得长期记住的判断。</p>
-  </div>
+<section class="landing-newspaper-hero" aria-labelledby="landingHeroTitle">
+  <aside class="landing-thesis">
+    <p class="landing-edition">{% if issue %}{{ issue.issue_date|replace('-', '.') }} · 今日{% else %}NOISEFILTER · 降噪{% endif %}</p>
+    <h1 id="landingHeroTitle">不是看过，<br>而是<em>留下</em>。</h1>
+    <span class="landing-short-rule" aria-hidden="true"></span>
+    <p class="landing-thesis-line">每天沉淀一个<br>以后还用得上的判断。</p>
+    <p class="landing-thesis-copy">我们从海量内容中，为你筛选出真正值得花时间的洞见，并将其与你的知识网络连接，让理解不断累积、延伸与复用。</p>
+  </aside>
 
   {% if issue and issue.topics %}
     {% set lead = issue.topics[0] %}
-    {% set takeaway = lead.why_ranked or issue.main_line or lead.what_happened %}
-    {% set observation = lead.missing_angle or issue.main_line or '这个变化会把下一步判断推向哪里。' %}
-    <article class="landing-takeaway" aria-labelledby="landingLeadTitle">
-      <p class="landing-section-label"><span>今日认知</span></p>
+    <article class="landing-lead-story" aria-labelledby="landingLeadTitle">
       <div class="landing-source-line">
         {% if lead.sources %}<span>{{ lead.sources[0].publisher }}</span>{% endif %}
         {% if lead.category %}<span>{{ lead.category }}</span>{% endif %}
       </div>
       <h2 id="landingLeadTitle">{{ lead.title }}</h2>
       <p class="landing-event">{{ lead.what_happened }}</p>
-
-      <div class="landing-judgment">
-        <div>
-          <span>今天带走这一句</span>
-          <p>{{ takeaway }}</p>
-        </div>
-        <div>
-          <span>接下来继续观察</span>
-          <p>{{ observation }}</p>
-        </div>
+      <div class="landing-reading-meta"><span>3 分钟读完</span><span>可生成认知剪报</span></div>
+      <ol class="landing-brief-points">
+        <li><b>01</b><strong>发生了什么</strong><p>{{ lead.what_happened }}</p></li>
+        <li><b>02</b><strong>为什么重要</strong><p>{{ lead.why_ranked }}</p></li>
+        <li><b>03</b><strong>接下来观察什么</strong><p>{{ lead.missing_angle or issue.main_line or '这项变化是否真正进入产品与行业实践。' }}</p></li>
+      </ol>
+      <div class="landing-lead-actions">
+        <a class="landing-primary-action" href="{{ url_for('daily_issue', issue_date=issue.issue_date) }}#topic-{{ lead.topic_id }}">进入今日必读 <span aria-hidden="true">→</span></a>
+        <button id="cognitionClippingButton" class="landing-clipping-action" type="button">生成我的认知剪报</button>
       </div>
-
-      <div class="landing-takeaway-actions">
-        <div class="landing-primary-group">
-          <button id="cognitionClippingButton" class="landing-primary-action" type="button">生成我的认知剪报</button>
-          <small>保存到相册，再发给需要的人</small>
-        </div>
-        {% if lead.sources %}
-        <details class="landing-evidence">
-          <summary>查看依据</summary>
-          <ul>
-            {% for source in lead.sources %}
-            <li>{% if source.verification_status == 'unavailable' %}<span>{{ source.publisher }} · {{ source.title }}（来源暂不可访问）</span>{% else %}<a href="{{ source.canonical_url }}" target="_blank" rel="noopener">{{ source.publisher }} · {{ source.title }}</a>{% endif %}</li>
-            {% endfor %}
-          </ul>
-        </details>
-        {% endif %}
-      </div>
+      <img class="landing-observatory" src="{{ url_for('static', filename='img/home-observatory.png') }}" alt="蓝灰水彩绘制的山顶天文台" width="1400" height="1050">
     </article>
   {% elif daily_error %}
-    <article class="landing-takeaway landing-takeaway-empty" aria-labelledby="landingErrorTitle">
-      <p class="landing-section-label"><span>今日认知</span></p>
+    <article class="landing-lead-story landing-lead-empty" aria-labelledby="landingErrorTitle">
       <h2 id="landingErrorTitle">最新一期暂时无法读取</h2>
       <p class="landing-event">已发布内容还在，只是暂时无法完整呈现。你仍可以查看往期判断和深度内容库。</p>
       <a class="landing-text-action" href="{{ url_for('daily_archive') }}">查看往期判断 →</a>
     </article>
   {% else %}
-    <article class="landing-takeaway landing-takeaway-empty" aria-labelledby="landingEmptyTitle">
-      <p class="landing-section-label"><span>今日认知</span></p>
+    <article class="landing-lead-story landing-lead-empty" aria-labelledby="landingEmptyTitle">
       <h2 id="landingEmptyTitle">今天的判断还在编辑中</h2>
       <p class="landing-event">不用刷新等待。值得长期记住的变化出现后，这里只会留下一条。</p>
       <a class="landing-text-action" href="{{ url_for('daily_archive') }}">看看往期判断 →</a>

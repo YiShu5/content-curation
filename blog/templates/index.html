@@ -2,7 +2,10 @@
 
 {% block title %}{% if issue %}降噪｜{{ issue.issue_date }} 今日认知{% else %}降噪{% endif %}{% endblock %}
 {% block body_class %}daily-page landing-page{% endblock %}
-{% block header_actions %}{% if is_admin %}{% include "_admin_daily_dialog.html" %}{% endif %}{% endblock %}
+{% block header_actions %}
+<a class="landing-archive-nav" href="#cognition-archive">个人认知档案馆</a>
+{% if is_admin %}{% include "_admin_daily_dialog.html" %}{% endif %}
+{% endblock %}
 {% block extra_styles %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/landing.css') }}">
 {% if is_admin %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin-daily.css') }}">{% endif %}
@@ -26,40 +29,80 @@
 {% block hero %}{% include "_landing_hero.html" %}{% endblock %}
 
 {% block content %}
-<div class="landing-after">
-  <section class="landing-secondary" aria-labelledby="landingSecondaryTitle">
-    <div>
-      <h2 id="landingSecondaryTitle">如果你还想继续看</h2>
-      {% if issue and issue.topics|length > 1 %}
-      <div class="landing-secondary-list">
-        {% for topic in issue.topics[1:3] %}
-        <a class="landing-secondary-row" href="{{ url_for('daily_issue', issue_date=issue.issue_date) }}#topic-{{ topic.topic_id }}">
-          <span>TOP {{ topic.rank }}</span>
-          <strong>{{ topic.title }}</strong>
-          <i aria-hidden="true">→</i>
-        </a>
-        {% endfor %}
-      </div>
-      {% else %}
-      <p class="landing-secondary-empty">今天没有为了凑数而留下更多内容。</p>
-      {% endif %}
+<div class="landing-newspaper-body">
+  <section class="landing-news" id="today-news" aria-labelledby="todayNewsTitle">
+    <header class="landing-section-head">
+      <h2 id="todayNewsTitle">今日要闻</h2>
+      {% if issue %}<a href="{{ url_for('daily_issue', issue_date=issue.issue_date) }}">查看完整今日简报 <span aria-hidden="true">→</span></a>{% endif %}
+    </header>
+    {% if issue and issue.topics|length > 1 %}
+    <div class="landing-news-grid">
+      {% for topic in issue.topics[1:3] %}
+      <a class="landing-news-item" href="{{ url_for('daily_issue', issue_date=issue.issue_date) }}#topic-{{ topic.topic_id }}">
+        <span>TOP {{ topic.rank }}</span>
+        <h3>{{ topic.title }}</h3>
+        {% if topic.sources %}<small>来源：{{ topic.sources[0].publisher }}</small>{% endif %}
+        <p>{{ topic.why_ranked or topic.what_happened }}</p>
+      </a>
+      {% endfor %}
     </div>
-    <div class="landing-library">
-      <p class="landing-section-label">深度内容库</p>
-      <h2 id="landingLibraryTitle">让今天的判断，找到它过去的来处。</h2>
-      <a href="{{ url_for('library') }}">进入 {{ library_count }} 条深度内容 →</a>
+    {% else %}
+    <p class="landing-news-empty">今天没有为了凑数而留下更多内容。</p>
+    {% endif %}
+  </section>
+
+  <section class="landing-archive" id="cognition-archive" aria-labelledby="archiveTitle">
+    <header class="landing-section-head landing-section-head-intro">
+      <div><h2 id="archiveTitle">我的认知档案</h2><p>把今天的判断，接回过去的认知脉络。</p></div>
+      <a href="{{ url_for('daily_archive') }}">查看全部往期判断 <span aria-hidden="true">→</span></a>
+    </header>
+    {% if issue and issue.topics %}
+    {% set lead = issue.topics[0] %}
+    <div class="landing-archive-layout">
+      <article class="landing-clipping-card">
+        <p>{{ issue.issue_date|replace('-', '.') }} · 今日判断</p>
+        <h3>{{ lead.why_ranked or issue.main_line or lead.what_happened }}</h3>
+        <small>来自《{{ lead.title }}》</small>
+        <div>{% if lead.category %}<span>#{{ lead.category }}</span>{% endif %}{% if lead.category != '模型发布' %}<span>#模型发布</span>{% endif %}</div>
+        <a href="{{ url_for('daily_issue', issue_date=issue.issue_date) }}#topic-{{ lead.topic_id }}">查看这条判断 →</a>
+      </article>
+      <div class="landing-archive-recent">
+        <h3>最近保存的判断</h3>
+        {% if archive_entries %}
+        <ol>
+          {% for entry in archive_entries %}
+          <li><a href="{{ entry.url }}"><time>{{ entry.date|replace('-', '.') }}</time><p>{{ entry.judgment }}</p><span>#{{ entry.label }}</span></a></li>
+          {% endfor %}
+        </ol>
+        {% else %}
+        <p class="landing-archive-empty">从今天开始，把值得复用的判断留在这里。</p>
+        {% endif %}
+      </div>
+    </div>
+    {% else %}
+    <p class="landing-archive-empty">第一条认知档案会在今日判断发布后出现。</p>
+    {% endif %}
+  </section>
+
+  <section class="landing-themes" id="topic-libraries" aria-labelledby="themeLibrariesTitle">
+    <header class="landing-section-head landing-section-head-intro">
+      <div><h2 id="themeLibrariesTitle">四个长期主题库</h2><p>精选主题与深度内容，构建你的长期知识底座。</p></div>
+      <a href="{{ url_for('library') }}">进入深度内容库 <span aria-hidden="true">→</span></a>
+    </header>
+    <div class="landing-theme-grid">
+      {% for theme in library_themes %}
+      <a class="landing-theme-card" href="{{ url_for('library') }}">
+        <img src="{{ url_for('static', filename='img/' ~ theme.image) }}" alt="{{ theme.title }}主题水彩插画" width="760" height="506" loading="lazy">
+        <h3>{{ theme.title }}</h3>
+        <strong>{% if theme.count %}{{ theme.count }} 篇内容{% else %}持续收录{% endif %}</strong>
+        <small>本期归档洞见</small>
+        <p>{{ theme.description }}</p>
+        <span>进入主题库 →</span>
+      </a>
+      {% endfor %}
     </div>
   </section>
 
-  <section class="landing-closing" aria-label="降噪的价值主张">
-    <p>少即是多，但更重要的是：<br>让少数真正重要的内容，<br>持续为你<em>创造价值。</em></p>
-    <ol class="landing-loop" aria-label="从信息到认知资产的闭环">
-      <li>01 发现与筛选</li>
-      <li>02 今日判断</li>
-      <li>03 深度内容库</li>
-      <li>04 反馈回流</li>
-    </ol>
-  </section>
   {% include "_cognition_share_dialog.html" %}
 </div>
 {% endblock %}

@@ -19,6 +19,7 @@
   }
 
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const originalDownloadLabel = downloadButton ? downloadButton.textContent : '';
   const originalCopyLabel = copyButton ? copyButton.textContent : '';
   let shareFile = null;
   let sharePreparation = null;
@@ -90,6 +91,10 @@
   }
 
   trigger.addEventListener('click', function () {
+    if (downloadButton) {
+      downloadButton.textContent = originalDownloadLabel;
+      downloadButton.classList.remove('is-success');
+    }
     dialog.showModal();
     track('clip_open', payload.judgment || '今日认知剪报', payload.canonicalUrl || '');
     prepareNativeShare();
@@ -110,6 +115,10 @@
   });
 
   dialog.addEventListener('close', function () {
+    if (downloadButton) {
+      downloadButton.textContent = originalDownloadLabel;
+      downloadButton.classList.remove('is-success');
+    }
     trigger.focus({ preventScroll: true });
   });
 
@@ -121,6 +130,8 @@
   if (downloadButton) {
     downloadButton.addEventListener('click', function () {
       if (!downloadButton.hasAttribute('href')) return;
+      downloadButton.textContent = '已开始保存';
+      if (!reduceMotion) downloadButton.classList.add('is-success');
       track('clip_download', payload.judgment || '今日认知剪报', payload.imageUrl || '');
     });
   }
