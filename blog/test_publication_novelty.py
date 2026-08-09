@@ -363,6 +363,22 @@ def test_nested_query_escapes_detect_controls_invalid_utf8_and_fake_escapes():
         ) == ""
 
 
+def test_x_prefixed_nested_malformed_query_escapes_fail_closed():
+    unsafe_queries = (
+        "ref=x%25GG",
+        "ref=x%252",
+        "ref=x%3G",
+        "ref=x%2525GG",
+        "x%25GG=value",
+        "x%252=value",
+    )
+
+    for query in unsafe_queries:
+        assert _canonicalize_novelty_url(
+            f"https://official.example/releases/current?{query}"
+        ) == ""
+
+
 def test_query_literal_percent_remains_valid_after_one_decode():
     lone = _canonicalize_novelty_url(
         "https://official.example/releases/current?ref=%25"
@@ -373,10 +389,49 @@ def test_query_literal_percent_remains_valid_after_one_decode():
     prose = _canonicalize_novelty_url(
         "https://official.example/releases/current?ref=%25%20off"
     )
+    compact_prose = _canonicalize_novelty_url(
+        "https://official.example/releases/current?ref=%25off"
+    )
 
     assert lone.endswith("?ref=%25")
     assert percentage.endswith("?ref=100%25")
-    assert prose.endswith("?ref=%25+off")
+    assert prose.endswith("?ref=%25%20off")
+    assert compact_prose.endswith("?ref=%25off")
+
+
+def test_raw_query_identity_preserves_reserved_spelling_and_pair_structure():
+    pairs = (
+        ("ref=/docs", "ref=%2Fdocs"),
+        ("ref=?preview", "ref=%3Fpreview"),
+        ("ref=hello+world", "ref=hello%20world"),
+    )
+    base = "https://official.example/releases/current?"
+
+    for raw_query, encoded_query in pairs:
+        raw = _canonicalize_novelty_url(base + raw_query)
+        encoded = _canonicalize_novelty_url(base + encoded_query)
+        assert raw
+        assert encoded
+        assert raw != encoded
+
+    structured = _canonicalize_novelty_url(
+        base + "ref=a&ref=b&empty=&flag&&"
+    )
+    assert structured.endswith("?ref=a&ref=b&empty=&flag&&")
+
+
+def test_tracking_key_normalization_does_not_change_remaining_query_identity():
+    raw = _canonicalize_novelty_url(
+        "https://official.example/releases/current?"
+        "utm_source=feed&ref=/docs&ref=/api"
+    )
+    encoded_key = _canonicalize_novelty_url(
+        "https://official.example/releases/current?"
+        "utm%5Fsource=other&ref=/docs&ref=/api"
+    )
+
+    assert raw == encoded_key
+    assert raw.endswith("?ref=/docs&ref=/api")
 
 
 def test_legal_query_semantics_and_reserved_escapes_are_preserved():
@@ -466,6 +521,62 @@ def test_nested_unsafe_query_cannot_publish_or_write():
             assert candidate == before
             assert previous_path.read_bytes() == previous_bytes
             assert store.get("2026-08-09") is None
+
+
+def test_x_prefixed_nested_malformed_query_cannot_publish_or_write():
+    unsafe_queries = (
+        "ref=x%25GG",
+        "ref=x%252",
+        "ref=x%2525GG",
+        "x%25GG=value",
+    )
+    for index, query in enumerate(unsafe_queries):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = DailyIssueStore(root, "Asia/Shanghai")
+            publish(store, "2026-08-08", topic(
+                "topic-same",
+                "https://official.example/releases/current",
+                source_id="evidence-real",
+            ))
+            previous_path = root / "2026-08-08.json"
+            previous_bytes = previous_path.read_bytes()
+            candidate = topic(
+                "topic-same",
+                f"https://official.example/releases/current?{query}",
+                canonical_url=f"https://official.example/claimed-x-{index}",
+                source_id=f"evidence-x-{index}",
+            )
+            before = deepcopy(candidate)
+
+            assert_rejected(lambda: publish(store, "2026-08-09", candidate))
+
+            assert candidate == before
+            assert previous_path.read_bytes() == previous_bytes
+            assert store.get("2026-08-09") is None
+
+
+def test_raw_and_encoded_reserved_query_values_are_distinct_new_evidence():
+    variants = (
+        ("ref=/docs", "ref=%2Fdocs"),
+        ("ref=?preview", "ref=%3Fpreview"),
+        ("ref=hello+world", "ref=hello%20world"),
+    )
+    for index, (previous_query, candidate_query) in enumerate(variants):
+        with TemporaryDirectory() as tmp:
+            store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+            publish(store, "2026-08-08", topic(
+                "topic-same",
+                f"https://official.example/releases/current?{previous_query}",
+                source_id=f"raw-evidence-{index}",
+            ))
+            result = publish(store, "2026-08-09", topic(
+                "topic-same",
+                f"https://official.example/releases/current?{candidate_query}",
+                source_id=f"encoded-evidence-{index}",
+            ))
+
+            assert result["issue_date"] == "2026-08-09"
 
 
 def test_literal_percentage_query_can_publish_as_distinct_new_evidence():

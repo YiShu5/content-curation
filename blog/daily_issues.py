@@ -9,7 +9,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 
 class DailyIssueError(RuntimeError):
@@ -172,17 +172,27 @@ def _nested_percent_escape_state(value):
             has_escape = True
             index += 3
             continue
-        # A decoded literal percentage is valid at the end, in prose after a
-        # number/word, or before punctuation/space. At a token boundary, `%2`
-        # and `%GG` still look like malformed encoded data and fail closed.
+        # Decoded literal percentages are valid alone, at the end of a word or
+        # number, and in prose such as `% off` / `%off`. Escape-shaped runs of
+        # one or two ASCII alphanumerics fail closed regardless of what comes
+        # before `%`; otherwise `x%25GG` could hide malformed encoded data.
         remainder = value[index + 1:]
-        if not remainder or (index > 0 and value[index - 1].isalnum()):
+        if not remainder:
             index += 1
             continue
-        if not remainder[0].isalnum():
+        if not (remainder[0].isascii() and remainder[0].isalnum()):
             index += 1
             continue
-        return None
+        token_length = 0
+        while (
+            token_length < len(remainder)
+            and remainder[token_length].isascii()
+            and remainder[token_length].isalnum()
+        ):
+            token_length += 1
+        if token_length <= 2:
+            return None
+        index += 1
     return has_escape
 
 
@@ -204,6 +214,36 @@ def _nested_query_text_is_safe(value):
             return False
         current = decoded
     return False
+
+
+def _normalize_novelty_query_component(component):
+    """Normalize a raw query component without changing reserved semantics."""
+    normalized = _normalize_novelty_percent_escapes(component)
+    if normalized is None or not _nested_query_text_is_safe(normalized):
+        return None
+    return normalized
+
+
+def _normalize_novelty_query(query):
+    """Normalize raw query pairs while preserving their evidence identity."""
+    raw_query = str(query or "")
+    if not raw_query:
+        return ""
+    result = []
+    for raw_pair in raw_query.split("&"):
+        raw_key, separator, raw_value = raw_pair.partition("=")
+        key = _normalize_novelty_query_component(raw_key)
+        value = _normalize_novelty_query_component(raw_value)
+        if key is None or value is None:
+            return None
+        tracking_key = key.lower()
+        if (
+            tracking_key.startswith("utm_")
+            or tracking_key in _NOVELTY_TRACKING_QUERY_KEYS
+        ):
+            continue
+        result.append(key + (separator + value if separator else ""))
+    return "&".join(result)
 
 
 def _novelty_path_segment_kind(segment):
@@ -307,39 +347,14 @@ def _canonicalize_novelty_url(value):
     if ":" in host:
         host = f"[{host}]"
     netloc = f"{host}:{port}" if port is not None else host
-    if _normalize_novelty_percent_escapes(parsed.query) is None:
+    query = _normalize_novelty_query(parsed.query)
+    if query is None:
         return ""
-    try:
-        parsed_query = parse_qsl(
-            parsed.query,
-            keep_blank_values=True,
-            encoding="utf-8",
-            errors="strict",
-        )
-    except (UnicodeDecodeError, ValueError):
-        return ""
-    if any(
-        any(ord(char) < 32 or ord(char) == 127 for char in key + val)
-        for key, val in parsed_query
-    ):
-        return ""
-    if any(
-        not _nested_query_text_is_safe(value)
-        for pair in parsed_query
-        for value in pair
-    ):
-        return ""
-    query = [
-        (key, val)
-        for key, val in parsed_query
-        if not key.lower().startswith("utm_")
-        and key.lower() not in _NOVELTY_TRACKING_QUERY_KEYS
-    ]
     path = _normalize_novelty_path(parsed.path)
     if not path:
         return ""
     path = path.rstrip("/") or "/"
-    return urlunsplit((scheme, netloc, path, urlencode(query), ""))
+    return urlunsplit((scheme, netloc, path, query, ""))
 
 
 def _atomic_write_json(path, payload):
