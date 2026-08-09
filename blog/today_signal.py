@@ -3318,8 +3318,15 @@ _ANSWER_OPAQUE_URL_RE = re.compile(
 )
 _ANSWER_URL_LEFT_TRIM = "([{<'\"\u2018\u201c《【"
 _ANSWER_URL_RIGHT_TRIM = ".,;!)]}>'\"\u2019\u201d，。！？；、》】"
-_ANSWER_COMPARISON_TERMINATORS = ".,;!?，。！？；：、)]}’”》】"
 _ANSWER_COMPARISON_CONNECTORS = ("并且", "and", "or", "且", "或")
+_ANSWER_CLAUSE_BOUNDARIES = ",.;!?，。！？；、\n\r"
+_ANSWER_CLAUSE_WRAPPERS = {
+    '"': '"',
+    "'": "'",
+    "`": "`",
+    "“": "”",
+    "‘": "’",
+}
 _ANSWER_CITATION_RE = re.compile(r"\[(\d+)\]")
 
 
@@ -3340,65 +3347,209 @@ def _answer_variants(answer):
     return variants if html_lib.unescape(current) == current else None
 
 
-def _operand_left(value, operator_index):
-    cursor = operator_index - 1
-    while cursor >= 0 and value[cursor].isspace():
-        cursor -= 1
-    end = cursor + 1
-    while cursor >= 0 and (value[cursor].isalnum() or value[cursor] == "_"):
-        cursor -= 1
-    return (cursor + 1, end) if cursor + 1 < end else None
+def _is_ascii_tag_name_char(char):
+    return char.isascii() and (char.isalnum() or char in ":-")
 
 
-def _operand_right(value, operator_index):
-    cursor = operator_index + 1
-    if cursor < len(value) and value[cursor] == "=":
-        cursor += 1
-    while cursor < len(value) and value[cursor].isspace():
-        cursor += 1
-    start = cursor
-    while cursor < len(value) and (value[cursor].isalnum() or value[cursor] == "_"):
-        cursor += 1
-    return (start, cursor) if start < cursor else None
-
-
-def _comparison_tail_is_allowed(value, operand_end):
-    cursor = operand_end
-    while cursor < len(value) and value[cursor].isspace():
-        cursor += 1
-    if cursor >= len(value):
-        return True
-    if value[cursor] in "<>":
-        return True
-    if value[cursor] in _ANSWER_COMPARISON_TERMINATORS:
-        return True
-    if _ANSWER_CITATION_RE.match(value, cursor):
-        return True
-    for connector in _ANSWER_COMPARISON_CONNECTORS:
-        if value[cursor:cursor + len(connector)].casefold() != connector:
+def _has_complete_html_tag(value):
+    """Recognise complete HTML tag grammar without scanning past a nested angle."""
+    cursor = 0
+    while cursor < len(value):
+        if value[cursor] != "<":
+            cursor += 1
             continue
-        after = cursor + len(connector)
-        if (
-            connector in {"and", "or"}
-            and after < len(value)
-            and value[after].isascii()
-            and value[after].isalpha()
+        tag_start = cursor
+        cursor += 1
+        closing = cursor < len(value) and value[cursor] == "/"
+        if closing:
+            cursor += 1
+        if not (
+            cursor < len(value)
+            and value[cursor].isascii()
+            and value[cursor].isalpha()
         ):
+            cursor = tag_start + 1
             continue
-        return True
+        while cursor < len(value) and _is_ascii_tag_name_char(value[cursor]):
+            cursor += 1
+        name_end = cursor
+        while cursor < len(value) and value[cursor] not in "<>\n\r":
+            cursor += 1
+        if cursor >= len(value) or value[cursor] != ">":
+            if cursor < len(value) and value[cursor] == "<":
+                continue
+            return False
+
+        tail = value[name_end:cursor]
+        stripped_tail = tail.strip()
+        if closing and not stripped_tail:
+            return True
+        if not stripped_tail or stripped_tail.endswith("/"):
+            return True
+        if tail[:1].isspace():
+            if any(char in tail for char in "=\"'`"):
+                return True
+            left = value[tag_start - 1] if tag_start else ""
+            if not left or not (left.isalnum() or left == "_"):
+                return True
+        cursor += 1
     return False
 
 
-def _has_unsafe_angle_syntax(value):
-    masked = list(value)
-    for index, char in enumerate(value):
-        if char not in "<>":
+def _iter_answer_clauses(value):
+    """Yield bounded local clauses separated by prose punctuation or citations."""
+    start = 0
+    cursor = 0
+    while cursor < len(value):
+        citation = _ANSWER_CITATION_RE.match(value, cursor)
+        if citation:
+            yield value[start:cursor]
+            cursor = citation.end()
+            start = cursor
             continue
-        left = _operand_left(value, index)
-        right = _operand_right(value, index)
-        if left and right and _comparison_tail_is_allowed(value, right[1]):
-            masked[index] = " "
-    return "<" in masked or ">" in masked
+        char = value[cursor]
+        is_decimal_point = (
+            char == "."
+            and cursor > 0
+            and cursor + 1 < len(value)
+            and value[cursor - 1].isascii()
+            and value[cursor - 1].isdigit()
+            and value[cursor + 1].isascii()
+            and value[cursor + 1].isdigit()
+        )
+        if char in _ANSWER_CLAUSE_BOUNDARIES and not is_decimal_point:
+            yield value[start:cursor]
+            cursor += 1
+            start = cursor
+            continue
+        cursor += 1
+    yield value[start:]
+
+
+def _strip_clause_wrappers(clause):
+    clause = clause.strip()
+    while len(clause) >= 2:
+        closing = _ANSWER_CLAUSE_WRAPPERS.get(clause[0])
+        if closing != clause[-1]:
+            break
+        clause = clause[1:-1].strip()
+    return clause
+
+
+def _skip_spaces(value, cursor):
+    while cursor < len(value) and value[cursor].isspace():
+        cursor += 1
+    return cursor
+
+
+def _parse_comparison_operand(value, cursor):
+    cursor = _skip_spaces(value, cursor)
+    if cursor < len(value) and value[cursor] in "+-":
+        cursor = _skip_spaces(value, cursor + 1)
+    if cursor >= len(value):
+        return None
+    if value[cursor].isascii() and value[cursor].isdigit():
+        while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
+            cursor += 1
+        if (
+            cursor + 1 < len(value)
+            and value[cursor] == "."
+            and value[cursor + 1].isascii()
+            and value[cursor + 1].isdigit()
+        ):
+            cursor += 1
+            while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
+                cursor += 1
+        return cursor
+    if value[cursor].isalnum() or value[cursor] == "_":
+        cursor += 1
+        while cursor < len(value) and (value[cursor].isalnum() or value[cursor] == "_"):
+            cursor += 1
+        return cursor
+    return None
+
+
+def _parse_comparison_operator(value, cursor):
+    cursor = _skip_spaces(value, cursor)
+    if cursor >= len(value) or value[cursor] not in "<>":
+        return None
+    cursor += 1
+    if cursor < len(value) and value[cursor] == "=":
+        cursor += 1
+    return cursor
+
+
+def _parse_comparison_connector(value, cursor):
+    cursor = _skip_spaces(value, cursor)
+    for connector in _ANSWER_COMPARISON_CONNECTORS:
+        end = cursor + len(connector)
+        if value[cursor:end].casefold() != connector:
+            continue
+        if (
+            connector in {"and", "or"}
+            and end < len(value)
+            and value[end].isascii()
+            and value[end].isalpha()
+        ):
+            continue
+        return end
+    return None
+
+
+def _is_complete_comparison_clause(clause, allow_leading_connector=False):
+    clause = _strip_clause_wrappers(clause)
+    if not clause:
+        return False
+    cursor = 0
+    if allow_leading_connector:
+        connector_end = _parse_comparison_connector(clause, cursor)
+        if connector_end is not None:
+            cursor = connector_end
+    cursor = _parse_comparison_operand(clause, cursor)
+    if cursor is None:
+        return False
+    cursor = _parse_comparison_operator(clause, cursor)
+    if cursor is None:
+        return False
+    cursor = _parse_comparison_operand(clause, cursor)
+    if cursor is None:
+        return False
+    while True:
+        cursor = _skip_spaces(clause, cursor)
+        if cursor == len(clause):
+            return True
+        cursor = _parse_comparison_connector(clause, cursor)
+        if cursor is None:
+            return False
+        cursor = _parse_comparison_operand(clause, cursor)
+        if cursor is None:
+            return False
+        cursor = _parse_comparison_operator(clause, cursor)
+        if cursor is None:
+            return False
+        cursor = _parse_comparison_operand(clause, cursor)
+        if cursor is None:
+            return False
+
+
+def _has_unsafe_angle_syntax(value):
+    if "<" not in value and ">" not in value:
+        return False
+    if _has_complete_html_tag(value):
+        return True
+    previous_was_comparison = False
+    for raw_clause in _iter_answer_clauses(value):
+        if "<" not in raw_clause and ">" not in raw_clause:
+            if raw_clause.strip():
+                previous_was_comparison = False
+            continue
+        if not _is_complete_comparison_clause(
+            raw_clause,
+            allow_leading_connector=previous_was_comparison,
+        ):
+            return True
+        previous_was_comparison = True
+    return False
 
 
 def _decimal_left(value, slash_index):
@@ -3430,12 +3581,57 @@ def _decimal_right(value, slash_end):
     return start, cursor
 
 
+def _parse_floor_numeric(value, cursor):
+    cursor = _skip_spaces(value, cursor)
+    if cursor < len(value) and value[cursor] in "+-":
+        cursor = _skip_spaces(value, cursor + 1)
+    start = cursor
+    while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
+        cursor += 1
+    if cursor == start:
+        return None
+    if (
+        cursor + 1 < len(value)
+        and value[cursor] == "."
+        and value[cursor + 1].isascii()
+        and value[cursor + 1].isdigit()
+    ):
+        cursor += 1
+        while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
+            cursor += 1
+    return cursor
+
+
+def _floor_tail_is_terminal(value, cursor):
+    cursor = _skip_spaces(value, cursor)
+    if cursor >= len(value) or _ANSWER_CITATION_RE.match(value, cursor):
+        return True
+    if (
+        value[cursor] == "."
+        and cursor + 1 < len(value)
+        and value[cursor + 1].isascii()
+        and value[cursor + 1].isdigit()
+    ):
+        return False
+    return value[cursor] in ",.;!，。！？；：、)]}’”》】"
+
+
 def _is_floor_division(value, slash_start, slash_end):
-    return bool(
-        slash_end - slash_start == 2
-        and _decimal_left(value, slash_start)
-        and _decimal_right(value, slash_end)
-    )
+    if slash_end - slash_start != 2 or not _decimal_left(value, slash_start):
+        return False
+    right = _decimal_right(value, slash_end)
+    if not right:
+        return False
+    cursor = _skip_spaces(value, right[1])
+    if cursor >= len(value):
+        return True
+    if value[cursor] == "=" or value[cursor] in "+-*%":
+        expression_end = _parse_floor_numeric(value, cursor + 1)
+        return bool(
+            expression_end is not None
+            and _floor_tail_is_terminal(value, expression_end)
+        )
+    return _floor_tail_is_terminal(value, cursor)
 
 
 def _bounded_percent_decode(value):

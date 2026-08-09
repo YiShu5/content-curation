@@ -156,6 +156,20 @@ def test_network_path_syntax_rejects_unusual_authorities_and_slash_runs():
         }
 
 
+def test_floor_division_exception_rejects_url_suffixes():
+    for authored_url in (
+        "10//2130706433:80/private",
+        "10//2?next=evil.example",
+        "10//2#fragment",
+        "10//2\\private",
+        "10//2=evil.example/private",
+        "10//2+127.0.0.1/private",
+    ):
+        assert _generated_bundle(f"去看 {authored_url}。[1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
 def test_encoded_and_incomplete_model_html_invalidates_answer():
     for authored_html in (
         "&lt;img src=x&gt;",
@@ -191,6 +205,31 @@ def test_unknown_svg_mathml_and_deeply_encoded_html_invalidate_answer():
         }
 
 
+def test_embedded_complete_html_tags_invalidate_answer():
+    for authored_html in (
+        "text<script>x",
+        "text<img>x",
+        "text<a>x",
+        "text</a>x",
+        "text<a/>x",
+        "text<custom-element>x",
+    ):
+        assert _generated_bundle(f"{authored_html} [1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
+def test_incomplete_comparison_clauses_invalidate_answer():
+    for authored_html in (
+        "text<a and @click=bad",
+        "text<a and",
+        "text<a 隐藏",
+    ):
+        assert _generated_bundle(f"{authored_html} [1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
 def test_normal_version_number_and_valid_marker_remain_allowed():
     bundle = _generated_bundle("Seedance 2.5 已发布。[1]")
     math_bundle = _generated_bundle("2 < 3，且 5 > 4。[1]")
@@ -204,6 +243,10 @@ def test_normal_version_number_and_valid_marker_remain_allowed():
     english_connector_bundle = _generated_bundle("x<y and z>0。[1]")
     tight_left_spaced_division_bundle = _generated_bundle("10 //2 = 5。[1]")
     tight_right_spaced_division_bundle = _generated_bundle("10// 2 = 5。[1]")
+    unary_comparison_bundle = _generated_bundle("x<-1。[1]")
+    quoted_comparison_bundle = _generated_bundle('\"x<y\" [1]')
+    backtick_comparison_bundle = _generated_bundle("`x<y` [1]")
+    multiline_comparison_bundle = _generated_bundle("x<y\nz>0。[1]")
 
     assert bundle["answer"] == "Seedance 2.5 已发布。[1]"
     assert bundle["citation_ids"] == ["1"]
@@ -218,6 +261,25 @@ def test_normal_version_number_and_valid_marker_remain_allowed():
     assert english_connector_bundle["answer"] == "x<y and z>0。[1]"
     assert tight_left_spaced_division_bundle["answer"] == "10 //2 = 5。[1]"
     assert tight_right_spaced_division_bundle["answer"] == "10// 2 = 5。[1]"
+    assert unary_comparison_bundle["answer"] == "x<-1。[1]"
+    assert quoted_comparison_bundle["answer"] == '\"x<y\" [1]'
+    assert backtick_comparison_bundle["answer"] == "`x<y` [1]"
+    assert multiline_comparison_bundle["answer"] == "x<y\nz>0。[1]"
+
+
+def test_complete_comparison_clauses_with_unary_and_wrappers_remain_allowed():
+    answers = (
+        "x<-1。[1]",
+        '\"x<y\" [1]',
+        "“x<y” [1]",
+        "`x<y` [1]",
+        "x<y and z>0。[1]",
+        "x<y\nz>0。[1]",
+    )
+    for answer in answers:
+        bundle = _generated_bundle(answer)
+        assert bundle["answer"] == answer
+        assert bundle["citation_ids"] == ["1"]
 
 
 def test_long_dotted_nonmatch_is_linear_bounded_and_overlong_answer_fails_closed():
