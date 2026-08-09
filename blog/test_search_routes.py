@@ -196,6 +196,9 @@ def test_bare_ascii_and_idna_domains_fail_closed_without_slashes():
         "0177.0.0.1:80 [1]",
         "0x7f000001:80 [1]",
         "[::1]:80 [1]",
+        "24:00 [1]",
+        "23:60 [1]",
+        "12:30.evil.example [1]",
     ):
         assert today_signal.validated_answer_text(answer, ["1"]) == ""
 
@@ -205,6 +208,10 @@ def test_normal_prose_version_markdown_and_citations_remain_allowed():
         "Seedance 2.5 已发布。[1]",
         "今天发布新模型。结果值得关注。[1]",
         "例子。测试只是两个中文词。[1]",
+        "今天 12:30 发布。[1]",
+        "会议时间 08:35。[1]",
+        "今天从 00:00 开始。[1]",
+        "今天到 23:59 结束。[1]",
         "**结论**\n- 能力明显提升\n- 值得关注 [1]",
         "版本从 2.5 升级到 3.0。[1]",
     )

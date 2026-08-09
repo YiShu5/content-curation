@@ -3409,11 +3409,22 @@ def _iter_bare_domain_candidates(value):
             yield value[start:end]
 
 
+def _is_time_of_day(candidate):
+    match = re.fullmatch(r"([0-9]{2}):([0-9]{2})", candidate)
+    return bool(
+        match
+        and int(match.group(1)) <= 23
+        and int(match.group(2)) <= 59
+    )
+
+
 def _has_bare_domain(value):
     for candidate in _iter_bare_domain_candidates(value):
+        if _is_time_of_day(candidate):
+            continue
         host = candidate.rsplit(":", 1)[0]
         has_numeric_port = host != candidate
-        host = host.translate(_ANSWER_IDNA_DOT_TRANSLATION)
+        host = host.translate(_ANSWER_IDNA_DOT_TRANSLATION).lstrip(".")
         if has_numeric_port and _ANSWER_NUMERIC_HOST_RE.fullmatch(host):
             return True
         if "." not in host and host.casefold() != "localhost":
