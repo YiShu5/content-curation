@@ -62,6 +62,9 @@
 
 {% if results %}
 {% if answer %}<div class="search-results-label">📚 相关深度内容</div>{% endif %}
+{% if show_ai_rating_disclaimer %}
+<p class="ai-rating-disclaimer">{{ ai_rating_disclaimer }}</p>
+{% endif %}
 <section class="card-grid" id="card-grid">
     {% for r in results %}
     {% include "_card.html" %}

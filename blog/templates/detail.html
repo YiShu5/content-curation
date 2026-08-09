@@ -61,36 +61,60 @@
             </div>
             {% endif %}
 
-            <!-- 评分（评级优先：一眼看该不该读） -->
-            {% if article.score_total is not none %}
-            {% set total = article.score_total %}
-            {% set sc = article.scores %}
-            {% set ins = sc.insight.score if sc.insight else 0 %}
-            {% set src = sc.source.score if sc.source else 0 %}
-            {% set sto = sc.storytelling.score if sc.storytelling else 0 %}
-            {% if total >= 90 %}{% set vcls = 'v-must' %}{% set vemoji = '🔥' %}{% set vlabel = '必读' %}
-            {% elif total >= 75 %}{% set vcls = 'v-strong' %}{% set vemoji = '⭐' %}{% set vlabel = '强烈推荐' %}
-            {% elif total >= 60 %}{% set vcls = 'v-rec' %}{% set vemoji = '👍' %}{% set vlabel = '推荐' %}
-            {% elif total >= 45 %}{% set vcls = 'v-mid' %}{% set vemoji = '😐' %}{% set vlabel = '一般' %}
-            {% else %}{% set vcls = 'v-skip' %}{% set vemoji = '⏭️' %}{% set vlabel = '可跳过' %}{% endif %}
-            {% if (ins / 50) >= (src / 25) and (ins / 50) >= (sto / 25) %}{% set bestdim = '洞察原创' %}{% set reason = sc.insight.reason if sc.insight else '' %}
-            {% elif (src / 25) >= (sto / 25) %}{% set bestdim = '信源质量' %}{% set reason = sc.source.reason if sc.source else '' %}
-            {% else %}{% set bestdim = '故事可读' %}{% set reason = sc.storytelling.reason if sc.storytelling else '' %}{% endif %}
-            <div class="d-verdict {{ vcls }}">
+            <!-- 内容 AI 初评：只展示数据中已存在的合法等级 -->
+            {% set ai_verdict = score_verdict_label(article.score_verdict) %}
+            {% if ai_verdict %}
+            <div class="d-verdict">
                 <div class="d-verdict-top">
-                    <span class="d-verdict-badge">{{ vemoji }} {{ vlabel }}</span>
-                    <span class="d-verdict-score">{{ total }}<small>/100</small></span>
-                </div>
-                {% if reason %}
-                <p class="d-verdict-why"><b>强在{{ bestdim }}</b> · {{ reason }}</p>
-                {% endif %}
-                <div class="d-verdict-dims">
-                    <span><i style="background:#3B82F6"></i>洞察 {{ ins }}<small>/50</small></span>
-                    <span><i style="background:#10B981"></i>信源 {{ src }}<small>/25</small></span>
-                    <span><i style="background:#8B5CF6"></i>故事 {{ sto }}<small>/25</small></span>
+                    <span class="d-verdict-badge">AI 初评 · {{ ai_verdict }}</span>
                 </div>
             </div>
             {% endif %}
+            <p class="ai-rating-disclaimer">{{ ai_rating_disclaimer }}</p>
+
+            <section class="d-provenance" aria-labelledby="contentProvenanceTitle">
+                <h2 class="d-section-title" id="contentProvenanceTitle">内容来源与处理</h2>
+                {% if article.platform or article.creator or article.pub_date or article.processed_at or article.rewritten_at %}
+                <dl class="d-provenance-list">
+                    {% if article.platform %}
+                    <div class="d-provenance-item">
+                        <dt>原始平台</dt>
+                        <dd>{{ article.platform }}</dd>
+                    </div>
+                    {% endif %}
+                    {% if article.creator %}
+                    <div class="d-provenance-item">
+                        <dt>发布者 / 上传者</dt>
+                        <dd>{{ article.creator }}</dd>
+                    </div>
+                    {% endif %}
+                    {% if article.pub_date %}
+                    <div class="d-provenance-item">
+                        <dt>来源记录日期</dt>
+                        <dd>{{ article.pub_date }}</dd>
+                    </div>
+                    {% endif %}
+                    {% if article.processed_at %}
+                    <div class="d-provenance-item">
+                        <dt>降噪处理时间</dt>
+                        <dd>{{ article.processed_at }}</dd>
+                    </div>
+                    {% endif %}
+                    {% if article.rewritten_at %}
+                    <div class="d-provenance-item">
+                        <dt>AI 整理时间</dt>
+                        <dd>{{ article.rewritten_at }}</dd>
+                    </div>
+                    {% endif %}
+                </dl>
+                {% endif %}
+                <div class="d-provenance-statuses">
+                    {% if article.transcript_available %}
+                    <p>AI 基于转录自动整理</p>
+                    {% endif %}
+                    <p>未记录人工复核</p>
+                </div>
+            </section>
 
             <!-- 嘉宾（默认折叠，点击展开） -->
             {% if article.guest_info %}
@@ -187,7 +211,7 @@
                             {% if r.cover_url %}
                             <img src="{{ r.cover_url }}" alt="{{ r.title }}" loading="lazy">
                             {% else %}<div class="d-related-ph"></div>{% endif %}
-                            <span class="d-related-sim">{{ r.score }}% 相似</span>
+                            <span class="d-related-sim">{{ r.similarity_pct }}% 相似</span>
                         </div>
                         <div class="d-related-body">
                             <div class="d-related-meta">{{ r.platform }}{% if r.topic %} · {{ r.topic }}{% endif %}</div>

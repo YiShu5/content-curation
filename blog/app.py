@@ -5,6 +5,7 @@
 import hashlib
 import json
 import html
+import math
 import os
 import time
 from datetime import datetime
@@ -18,6 +19,14 @@ from markupsafe import Markup
 
 import re as _re
 from urllib.parse import quote as _urlquote
+from library_scopes import (
+    ScopeConfigError,
+    duplicate_public_archive_ids,
+    is_public_completed,
+    inspect_archive_directory,
+    iter_archive_candidate_directories,
+    load_scope_config,
+)
 
 try:
     import markdown as _md_lib
@@ -158,7 +167,12 @@ if _env_path.exists():
         pass  # dotenv 未安装时跳过，依赖系统环境变量
 
 from config import Config
-from product_schema import TOPICS
+from product_schema import (
+    AI_RATING_DISCLAIMER,
+    SCORE_VERDICTS,
+    TOPICS,
+    normalize_score_verdict,
+)
 import admin_auth
 from daily_issues import (
     DAILY_TEXT_LIMITS,
@@ -178,6 +192,8 @@ if app.config["BLOG_ADMIN_PASSWORD"] and app.config["SECRET_KEY"] == "content-cu
     raise RuntimeError("set a private SECRET_KEY before enabling admin login")
 app.jinja_env.filters['markdown'] = _render_markdown
 app.jinja_env.filters['answer_markdown'] = _render_answer_markdown
+app.jinja_env.globals['score_verdict_label'] = normalize_score_verdict
+app.jinja_env.globals['ai_rating_disclaimer'] = AI_RATING_DISCLAIMER
 app.jinja_env.filters['strip_md'] = _strip_markdown
 
 
@@ -238,7 +254,47 @@ app.jinja_env.filters['attribution'] = _article_attribution
 # ── 本地 archive 作为真相源（不依赖飞书）─────────────────────────────────────
 _PLATFORM_LABELS = {"youtube": "YouTube", "bilibili": "Bilibili",
                     "xiaoyuzhou": "小宇宙", "audio": "音频"}
+_ARCHIVE_RFC3339_RE = _re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:[Zz]|[+-]\d{2}:\d{2})"
+)
 _archive_cache = {"records": [], "expiry": 0}
+
+
+def _archive_text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _archive_date(value):
+    value = _archive_text(value)
+    try:
+        return datetime.strptime(value, "%Y%m%d").date().isoformat()
+    except ValueError:
+        return ""
+
+
+def _archive_datetime(value):
+    """Format one explicit ISO datetime without borrowing from other fields."""
+    value = _archive_text(value)
+    if not _ARCHIVE_RFC3339_RE.fullmatch(value):
+        return ""
+    normalized = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return ""
+    rendered = parsed.replace(tzinfo=None).isoformat(sep=" ", timespec="minutes")
+    if parsed.utcoffset() is None:
+        return rendered
+    offset = parsed.strftime("%z")
+    if offset == "+0000":
+        return rendered + " UTC"
+    return f"{rendered} {offset[:3]}:{offset[3:]}"
+
+
+def _archive_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def load_archive_records():
@@ -251,44 +307,76 @@ def load_archive_records():
     root = Path(__file__).parent.parent / "archive"
     if root.exists():
         # 目录名以 upload_date 开头，倒序 = 最新在前
-        for d in sorted((p for p in root.iterdir() if p.is_dir()),
-                        key=lambda p: p.name, reverse=True):
-            mp = d / "metadata.json"
-            if not mp.exists():
+        entries = tuple(
+            inspect_archive_directory(directory)
+            for directory in iter_archive_candidate_directories(root, reverse=True)
+        )
+        for entry in entries:
+            if entry.issue is not None:
+                app.logger.warning(
+                    "archive metadata skipped directory=%r reason=%s exception_type=%s",
+                    entry.directory.name,
+                    entry.issue.code,
+                    entry.issue.exception_type or "-",
+                )
+        duplicate_locations = duplicate_public_archive_ids(entries)
+        for record_id, directory_names in duplicate_locations.items():
+            app.logger.warning(
+                "archive records skipped reason=archive_duplicate_id "
+                "record_id=%r directories=%r",
+                record_id,
+                directory_names,
+            )
+        duplicate_ids = frozenset(duplicate_locations)
+
+        for entry in entries:
+            if entry.issue is not None:
                 continue
-            try:
-                m = json.loads(mp.read_text(encoding="utf-8"))
-            except Exception:
+            m = entry.metadata
+            record_id = entry.record_id
+            if not is_public_completed(m) or record_id in duplicate_ids:
                 continue
-            if not m.get("rewrite_complete"):
-                continue
-            up = str(m.get("upload_date") or "")
-            pub = f"{up[:4]}-{up[4:6]}-{up[6:8]}" if len(up) == 8 else ""
-            dur = m.get("duration") or 0
+            d = entry.directory
+            pub = _archive_date(m.get("upload_date"))
+            dur = _archive_number(m.get("duration")) or 0
             cover = next((c.name for c in sorted(d.glob("cover.*"))), "")
-            guests = m.get("guests") or []
+            raw_guests = m.get("guests")
+            if isinstance(raw_guests, list):
+                guests = "、".join(
+                    value.strip() for value in raw_guests
+                    if isinstance(value, str) and value.strip()
+                )
+            else:
+                guests = _archive_text(raw_guests)
+            platform = _archive_text(m.get("platform"))
+            original_title = _archive_text(m.get("title"))
+            chinese_title = _archive_text(m.get("chinese_title"))
+            summary = _archive_text(m.get("deep_summary"))
             records.append({
-                "id": m.get("id") or d.name,
-                "title": m.get("chinese_title") or m.get("title", ""),
-                "original_title": m.get("title", ""),
-                "platform": _PLATFORM_LABELS.get(m.get("platform", ""), m.get("platform", "")),
-                "creator": m.get("uploader", ""),
+                "id": record_id,
+                "title": chinese_title or original_title,
+                "original_title": original_title,
+                "platform": _PLATFORM_LABELS.get(platform, platform),
+                "creator": _archive_text(m.get("uploader")),
                 "pub_date": pub,
-                "link": m.get("url", ""),
+                "processed_at": _archive_datetime(m.get("processed_at")),
+                "rewritten_at": _archive_datetime(m.get("rewritten_at")),
+                "transcript_available": m.get("transcript_available") is True,
+                "link": _archive_text(m.get("url")),
                 "duration": round(dur / 60) if dur else 0,
-                "guests": "、".join(guests) if isinstance(guests, list) else (guests or ""),
-                "summary": m.get("deep_summary", ""),
+                "guests": guests,
+                "summary": summary,
                 "cover_url": f"/cover-local/{_urlquote(d.name)}" if cover else "",
-                "topic": m.get("topic", ""),
-                "score_total": m.get("score_total"),
-                "score_verdict": m.get("score_verdict", ""),
-                "scores": m.get("scores", {}),
-                "key_quotes": m.get("key_quotes", []),
-                "core_ideas": m.get("core_ideas", []),
-                "key_insights": m.get("key_insights", ""),
-                "summary_md": m.get("deep_summary", ""),
-                "why_watch": m.get("why_watch", ""),
-                "guest_info": m.get("guest_info", []),
+                "topic": _archive_text(m.get("topic")),
+                "score_total": _archive_number(m.get("score_total")),
+                "score_verdict": _archive_text(m.get("score_verdict")),
+                "scores": m.get("scores") if isinstance(m.get("scores"), dict) else {},
+                "key_quotes": m.get("key_quotes") if isinstance(m.get("key_quotes"), list) else [],
+                "core_ideas": m.get("core_ideas") if isinstance(m.get("core_ideas"), list) else [],
+                "key_insights": _archive_text(m.get("key_insights")),
+                "summary_md": summary,
+                "why_watch": _archive_text(m.get("why_watch")),
+                "guest_info": m.get("guest_info") if isinstance(m.get("guest_info"), list) else [],
             })
     _archive_cache["records"] = records
     _archive_cache["expiry"] = now + 30  # 30s 轻缓存，新抓内容很快可见
@@ -563,7 +651,35 @@ def index():
 
 @app.route("/library")
 def library():
+    requested_scope = request.args.get("scope", "ai_core")
+    if requested_scope not in {"ai_core", "cross_domain"}:
+        app.logger.warning("invalid library display scope=%r; using ai_core", requested_scope)
+        requested_scope = "ai_core"
+
     records = load_archive_records()
+    try:
+        scope_config = load_scope_config(app.config["LIBRARY_SCOPES_PATH"])
+        scope_by_id = scope_config.by_id
+    except ScopeConfigError as error:
+        # A bad display configuration must never turn into an unscoped public
+        # library. Keep the page available, but show no potentially misplaced
+        # records until the explicit mapping is repaired.
+        app.logger.error("library scope configuration is invalid: %s", error)
+        scope_by_id = {}
+
+    scoped_records = []
+    scope_counts = {"ai_core": 0, "cross_domain": 0}
+    for record in records:
+        record_id = record.get("id")
+        record_scope = scope_by_id.get(record_id) if isinstance(record_id, str) else None
+        if record_scope is None:
+            app.logger.warning("library record has no display scope id=%r", record_id)
+            continue
+        scope_counts[record_scope] += 1
+        if record_scope == requested_scope:
+            scoped_records.append(record)
+
+    records = scoped_records
     # 只保留实际有内容的话题（带数量），按出现频次优先展示，方便顶部筛选栏先露出高频标签。
     raw_topic_counts = {t: sum(1 for r in records if r.get("topic") == t) for t in TOPICS}
     used_topics = sorted(
@@ -571,16 +687,16 @@ def library():
         key=lambda t: (-raw_topic_counts.get(t, 0), TOPICS.index(t))
     )
     topic_counts = {t: raw_topic_counts[t] for t in used_topics}
-    # 质量评级（按固定顺序，只保留出现过的，带数量）
-    _verdict_order = ["必读", "强烈推荐", "推荐", "一般", "可跳过"]
+    # AI 初评（顺序和合法集合统一来自 product_schema.json）
     _vc = {}
     for r in records:
-        v = r.get("score_verdict")
+        v = normalize_score_verdict(r.get("score_verdict"))
         if v:
             _vc[v] = _vc.get(v, 0) + 1
-    verdicts = [{"name": v, "count": _vc[v]} for v in _verdict_order if v in _vc]
+    verdicts = [{"name": v, "count": _vc[v]} for v in SCORE_VERDICTS if v in _vc]
     return render_template("library.html", records=records, topics=used_topics,
-                           topic_counts=topic_counts, verdicts=verdicts)
+                           topic_counts=topic_counts, verdicts=verdicts,
+                           library_scope=requested_scope, scope_counts=scope_counts)
 
 
 @app.get("/daily")
@@ -661,11 +777,11 @@ def search():
             answer_fallback=False, error="语义搜索出错，请稍后重试。",
         )
 
-    # 把相似度分附到 record 上，方便模板展示
+    # 语义相似度是检索信号，不是内容 AI 初评。
     results = []
     for rec, score in hits:
         rec = dict(rec)
-        rec["score"] = round(score * 100)
+        rec["similarity_pct"] = round(score * 100)
         results.append(rec)
 
     # 问句型查询 → 综合「库 + 本周 AI HOT」生成一段 AI 回答（智能判断；失败不影响列表）
@@ -706,11 +822,17 @@ def search():
             answer_citations = {}
             answer_fallback = True
 
+    show_ai_rating_disclaimer = any(
+        normalize_score_verdict(record.get("score_verdict"))
+        for record in results
+    )
     return render_template(
         "search.html", query=query, results=results, answer=answer,
         answer_citation_ids=answer_citation_ids,
         answer_citations=answer_citations,
-        answer_fallback=answer_fallback, error="",
+        answer_fallback=answer_fallback,
+        show_ai_rating_disclaimer=show_ai_rating_disclaimer,
+        error="",
     )
 
 
@@ -727,7 +849,7 @@ def detail(record_id):
         import embeddings
         for rec, score in embeddings.related(record_id, records):
             rec = dict(rec)
-            rec["score"] = round(score * 100)
+            rec["similarity_pct"] = round(score * 100)
             related.append(rec)
     except Exception as e:
         print(f"[WARN] 相关推荐生成失败: {e}")

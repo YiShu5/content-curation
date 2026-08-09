@@ -57,7 +57,7 @@ def test_library_page_renders_grid():
         html = resp.get_data(as_text=True)
     assert resp.status_code == 200
     assert 'id="deep-library"' in html
-    assert "暂无内容" in html
+    assert "暂无已完成整理的内容" in html
     print("✓ library page renders grid")
 
 
