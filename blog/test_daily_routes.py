@@ -56,10 +56,10 @@ def attention(title="正在升温的讨论"):
     return row
 
 
-def publish_fixture(store, issue_date, title):
+def publish_fixture(store, issue_date, title, *, topic_id=None):
     return store.publish(
         issue_date,
-        [topic(title)],
+        [topic(title, topic_id=topic_id or f"topic-{issue_date}")],
         [attention()],
         now=datetime.fromisoformat(f"{issue_date}T09:00:00-07:00"),
     )
@@ -246,14 +246,14 @@ def test_only_corrupt_first_issue_is_not_misreported_as_never_published():
 
 def test_topic_timeline_is_exact_newest_first_and_unknown_is_404():
     with issue_client(now="2026-07-12T09:00:00-07:00") as (client, store, _):
-        publish_fixture(store, "2026-07-09", "第一次变化")
-        publish_fixture(store, "2026-07-11", "第二次变化")
+        publish_fixture(store, "2026-07-09", "第一次变化", topic_id="topic-1")
         store.publish(
             "2026-07-10",
             [topic("第二次变化", topic_id="topic-other")],
             [],
             now=datetime.fromisoformat("2026-07-10T09:00:00-07:00"),
         )
+        publish_fixture(store, "2026-07-11", "第二次变化", topic_id="topic-1")
 
         response = client.get("/topic/topic-1")
         html = response.get_data(as_text=True)

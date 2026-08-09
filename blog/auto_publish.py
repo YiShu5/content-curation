@@ -17,13 +17,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 # 经 app 导入以复用 config/.env 加载与 _selected_attention，
 # 保证自动发布与手动发布走同一条代码路径
-from app import app, _selected_attention  # noqa: E402
+from app import app, _issue_store, _selected_attention  # noqa: E402
 import daily_editor  # noqa: E402
 import today_signal  # noqa: E402
 from daily_issues import (  # noqa: E402
     DailyIssueConflict,
     DailyIssueCorrupt,
-    DailyIssueStore,
     DailyIssueValidationError,
 )
 
@@ -76,9 +75,7 @@ def auto_publish(*, cache, store, editor_log, now):
 
 def main():
     now = datetime.now(ZoneInfo(app.config["BLOG_TIMEZONE"]))
-    store = DailyIssueStore(
-        Path(app.config["DAILY_ISSUES_DIR"]), app.config["BLOG_TIMEZONE"]
-    )
+    store = _issue_store()
     cache = today_signal.read_signal_cache() or {}
     try:
         code, message = auto_publish(

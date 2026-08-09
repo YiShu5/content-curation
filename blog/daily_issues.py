@@ -150,9 +150,10 @@ def format_share_text(issue: dict, stable_url: str) -> str:
 
 
 class DailyIssueStore:
-    def __init__(self, root: Path, timezone_name: str):
+    def __init__(self, root: Path, timezone_name: str, *, topic_overrides=None):
         self.root = Path(root)
         self.timezone_name = timezone_name
+        self.topic_overrides = dict(topic_overrides or {})
 
     def _issue_path(self, issue_date):
         return self.root / f"{issue_date}.json"
@@ -561,6 +562,91 @@ class DailyIssueStore:
             issues = self.list_issues()
             return max((issue["issue_number"] for issue in issues), default=0) + 1
 
+    @staticmethod
+    def _lead_sources(topic):
+        sources = [
+            source for source in (topic or {}).get("sources", [])
+            if isinstance(source, dict)
+        ]
+        primary = [source for source in sources if source.get("is_primary") is True]
+        return primary or sources[:1]
+
+    @staticmethod
+    def _evidence_identities(source):
+        # topic_drafts already owns URL canonicalization. Import lazily because
+        # topic_drafts imports DAILY_TEXT_LIMITS from this module.
+        from topic_drafts import canonicalize_url
+
+        row = source if isinstance(source, dict) else {}
+        identities = set()
+        canonical_url = canonicalize_url(
+            row.get("canonical_url") or row.get("url")
+        )
+        if canonical_url:
+            identities.add(f"url:{canonical_url}")
+        source_id = str(row.get("source_id") or "").strip()
+        if source_id:
+            identities.add(f"id:{source_id}")
+        return identities
+
+    def _assert_cross_issue_novelty(self, issue_date, topics):
+        """Reject exact repeated lead evidence from the immediately prior issue."""
+        from judgment import canonical_topic_id
+
+        previous = next(
+            (
+                issue for issue in self.list_issues()
+                if str(issue.get("issue_date") or "") < issue_date
+            ),
+            None,
+        )
+        if previous is None:
+            return
+
+        previous_by_canonical = {}
+        previous_date = str(previous.get("issue_date") or "")
+        for row in previous.get("topics") or []:
+            if not isinstance(row, dict):
+                continue
+            canonical = canonical_topic_id(
+                previous_date, row, self.topic_overrides
+            )
+            if canonical:
+                previous_by_canonical.setdefault(canonical, []).append(row)
+
+        for row in topics or []:
+            canonical = canonical_topic_id(issue_date, row, self.topic_overrides)
+            prior_rows = previous_by_canonical.get(canonical, [])
+            if not canonical or not prior_rows:
+                continue
+
+            prior_lead_identities = set()
+            for prior in prior_rows:
+                for source in self._lead_sources(prior):
+                    prior_lead_identities.update(self._evidence_identities(source))
+
+            current_leads = self._lead_sources(row)
+            current_lead_identities = set()
+            for source in current_leads:
+                current_lead_identities.update(self._evidence_identities(source))
+            if prior_lead_identities & current_lead_identities:
+                raise DailyIssueValidationError(
+                    "跨期重复事件复用了上一期主证据"
+                )
+
+            has_new_readable_url = any(
+                source.get("verification_status") == "readable"
+                and any(
+                    identity.startswith("url:")
+                    for identity in self._evidence_identities(source)
+                )
+                for source in current_leads
+            )
+            if not has_new_readable_url:
+                raise DailyIssueValidationError(
+                    "同一事件需要新的可读主证据才能再次发布"
+                )
+
     def preview(self, issue_date, topics, attention, *, now, main_line="", editor_note=""):
         issue_date = validate_issue_date(issue_date)
         with _STORE_LOCK:
@@ -609,6 +695,7 @@ class DailyIssueStore:
                 main_line=main_line,
                 editor_note=editor_note,
             )
+            self._assert_cross_issue_novelty(issue_date, issue["topics"])
             _atomic_write_json(self._issue_path(issue_date), issue)
             return issue
 

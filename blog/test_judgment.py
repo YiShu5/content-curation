@@ -89,6 +89,29 @@ def test_malformed_override_root_is_ignored():
         assert judgment.load_topic_overrides(path) == {}
 
 
+def test_confirmed_august_incident_ids_map_only_by_exact_stable_keys():
+    path = Path(__file__).parent.parent / "config" / "topic-overrides.json"
+    overrides = judgment.load_topic_overrides(path)
+    before = deepcopy(overrides)
+
+    assert overrides["2026-08-08:topic-dc208a113271"] == (
+        "topic-openai-agent-hugging-face-intrusion"
+    )
+    assert overrides["2026-08-09:topic-0e629a938b0d"] == (
+        "topic-openai-agent-hugging-face-intrusion"
+    )
+    assert judgment.canonical_topic_id(
+        "2026-08-08", _topic("topic-dc208a113271", "已确认事件"), overrides
+    ) == "topic-openai-agent-hugging-face-intrusion"
+    assert judgment.canonical_topic_id(
+        "2026-08-09", _topic("topic-0e629a938b0d", "已确认进展"), overrides
+    ) == "topic-openai-agent-hugging-face-intrusion"
+    assert judgment.canonical_topic_id(
+        "2026-08-09", _topic("topic-dc208a113271", "相似但未确认"), overrides
+    ) == "topic-dc208a113271"
+    assert overrides == before
+
+
 def test_timeline_deduplicates_same_canonical_evidence_without_mutation():
     issue = _issue("2026-07-31", "topic-one", "变化")
     duplicate = deepcopy(issue["topics"][0]["sources"][0])

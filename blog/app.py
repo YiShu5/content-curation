@@ -420,6 +420,7 @@ def _issue_store():
     return DailyIssueStore(
         Path(app.config["DAILY_ISSUES_DIR"]),
         app.config["BLOG_TIMEZONE"],
+        topic_overrides=_topic_overrides(),
     )
 
 
