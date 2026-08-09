@@ -3329,7 +3329,13 @@ _ANSWER_CLAUSE_WRAPPERS = {
     "(": ")",
     "[": "]",
 }
-_ANSWER_FLOOR_TERMINAL_PUNCTUATION = ",.;!，。！？；：、)]}’”》】"
+# Complete one-code-point HTML element names in the WHATWG element index.
+_ANSWER_STANDARD_ONE_CHAR_TAGS = frozenset({"a", "b", "i", "p", "q", "s", "u"})
+_ANSWER_FLOOR_CHINESE_BOUNDARIES = frozenset("，。！？；：、")
+_ANSWER_FLOOR_STRICT_TERMINATORS = frozenset(",.;!)]}'\"`’”》】")
+_ANSWER_FLOOR_TERMINATORS = (
+    _ANSWER_FLOOR_CHINESE_BOUNDARIES | _ANSWER_FLOOR_STRICT_TERMINATORS
+)
 _ANSWER_CITATION_RE = re.compile(r"\[(\d+)\]")
 
 
@@ -3373,9 +3379,11 @@ def _has_complete_html_tag(value, allow_simple_multiline=False):
         ):
             cursor = tag_start + 1
             continue
+        name_start = cursor
         while cursor < len(value) and _is_ascii_tag_name_char(value[cursor]):
             cursor += 1
         name_end = cursor
+        tag_name = value[name_start:name_end].casefold()
         while cursor < len(value) and value[cursor] not in "<>":
             cursor += 1
         if cursor >= len(value) or value[cursor] != ">":
@@ -3386,7 +3394,10 @@ def _has_complete_html_tag(value, allow_simple_multiline=False):
         tail = value[name_end:cursor]
         stripped_tail = tail.strip()
         if "\n" in tail or "\r" in tail:
-            if allow_simple_multiline:
+            if (
+                allow_simple_multiline
+                and tag_name not in _ANSWER_STANDARD_ONE_CHAR_TAGS
+            ):
                 cursor += 1
                 continue
             return True
@@ -3669,15 +3680,20 @@ def _floor_tail_is_terminal(value, cursor):
     cursor = _skip_spaces(value, cursor)
     if cursor >= len(value) or _ANSWER_CITATION_RE.match(value, cursor):
         return True
-    if value[cursor] not in _ANSWER_FLOOR_TERMINAL_PUNCTUATION:
+    if value[cursor] not in _ANSWER_FLOOR_TERMINATORS:
         return False
-    after = cursor + 1
-    return bool(
-        after >= len(value)
-        or value[after].isspace()
-        or _ANSWER_CITATION_RE.match(value, after)
-        or value[after] in _ANSWER_FLOOR_TERMINAL_PUNCTUATION
-    )
+    saw_chinese_boundary = False
+    while cursor < len(value) and value[cursor] in _ANSWER_FLOOR_TERMINATORS:
+        if value[cursor] in _ANSWER_FLOOR_CHINESE_BOUNDARIES:
+            saw_chinese_boundary = True
+        cursor += 1
+    if (
+        cursor >= len(value)
+        or value[cursor].isspace()
+        or _ANSWER_CITATION_RE.match(value, cursor)
+    ):
+        return True
+    return saw_chinese_boundary and not value[cursor].isascii()
 
 
 def _is_floor_division(value, slash_start, slash_end):

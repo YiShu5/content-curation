@@ -183,6 +183,28 @@ def test_floor_division_keeps_normal_arithmetic_and_decimals():
         assert bundle["citation_ids"] == ["1"]
 
 
+def test_floor_punctuation_run_requires_a_real_boundary():
+    for answer in (
+        "10//2=5!!evil.example/private。[1]",
+        "10//2=5.,evil.example/private。[1]",
+        "10//2=5)]evil.example/private。[1]",
+    ):
+        assert _generated_bundle(answer) == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
+def test_floor_chinese_punctuation_can_start_chinese_prose():
+    for answer in (
+        "10//2=5，因此结果成立。[1]",
+        "10//2=5。结果成立。[1]",
+        "10//2=5!! 结果成立。[1]",
+    ):
+        bundle = _generated_bundle(answer)
+        assert bundle["answer"] == answer
+        assert bundle["citation_ids"] == ["1"]
+
+
 def test_encoded_and_incomplete_model_html_invalidates_answer():
     for authored_html in (
         "&lt;img src=x&gt;",
@@ -235,6 +257,13 @@ def test_embedded_complete_html_tags_invalidate_answer():
 def test_multiline_complete_html_tags_invalidate_answer():
     for authored_html in ("text<script\nx>y", "text<a\nx>y"):
         assert _generated_bundle(f"{authored_html} [1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
+def test_standard_single_character_tags_never_use_multiline_comparison_exception():
+    for tag_name in ("a", "b", "i", "p", "q", "s", "u"):
+        assert _generated_bundle(f"x<{tag_name}\nb>c [1]") == {
             "answer": "", "citation_ids": [], "citations": {},
         }
 
