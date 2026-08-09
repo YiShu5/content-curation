@@ -148,6 +148,8 @@ def test_network_path_syntax_rejects_unusual_authorities_and_slash_runs():
         "//0177.0.0.1/private",
         "///evil.example/private",
         "url=//evil.example/path",
+        "见//evil.example/path",
+        "word,//evil.example/path",
     ):
         assert _generated_bundle(f"去看 {authored_url}。[1]") == {
             "answer": "", "citation_ids": [], "citations": {},
@@ -174,10 +176,13 @@ def test_unknown_svg_mathml_and_deeply_encoded_html_invalidate_answer():
     for authored_html in (
         "<svg onload=bad>",
         "<math><mi>x</mi></math>",
+        "<a>",
         "<unknown data-x=1>",
         "<svg onload=bad",
         "text<svg onload=bad",
         "text<a hidden",
+        "text<a 隐藏",
+        "text<a @click=bad",
         "&lt;svg onload=bad&gt;",
         deeply_encoded,
     ):
@@ -195,6 +200,10 @@ def test_normal_version_number_and_valid_marker_remain_allowed():
     compact_x_bundle = _generated_bundle("x<y [1]")
     compact_p_bundle = _generated_bundle("p<a [1]")
     chained_comparison_bundle = _generated_bundle("x<y，z>0。[1]")
+    chinese_connector_bundle = _generated_bundle("x<y 且 z>0。[1]")
+    english_connector_bundle = _generated_bundle("x<y and z>0。[1]")
+    tight_left_spaced_division_bundle = _generated_bundle("10 //2 = 5。[1]")
+    tight_right_spaced_division_bundle = _generated_bundle("10// 2 = 5。[1]")
 
     assert bundle["answer"] == "Seedance 2.5 已发布。[1]"
     assert bundle["citation_ids"] == ["1"]
@@ -205,6 +214,10 @@ def test_normal_version_number_and_valid_marker_remain_allowed():
     assert compact_x_bundle["answer"] == "x<y [1]"
     assert compact_p_bundle["answer"] == "p<a [1]"
     assert chained_comparison_bundle["answer"] == "x<y，z>0。[1]"
+    assert chinese_connector_bundle["answer"] == "x<y 且 z>0。[1]"
+    assert english_connector_bundle["answer"] == "x<y and z>0。[1]"
+    assert tight_left_spaced_division_bundle["answer"] == "10 //2 = 5。[1]"
+    assert tight_right_spaced_division_bundle["answer"] == "10// 2 = 5。[1]"
 
 
 def test_long_dotted_nonmatch_is_linear_bounded_and_overlong_answer_fails_closed():

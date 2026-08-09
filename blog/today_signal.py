@@ -3318,9 +3318,9 @@ _ANSWER_OPAQUE_URL_RE = re.compile(
 )
 _ANSWER_URL_LEFT_TRIM = "([{<'\"\u2018\u201c《【"
 _ANSWER_URL_RIGHT_TRIM = ".,;!)]}>'\"\u2019\u201d，。！？；、》】"
-_ANSWER_NETWORK_BOUNDARY = "=([{<'\"\u2018\u201c，。！？：；、—《【"
-_ANSWER_NETWORK_TOKEN_END = "?#<>\"'\u2018\u2019\u201c\u201d，。！？；、）】》"
-_ANSWER_TAG_BOUNDARY = "=([{<'\"\u2018\u201c，。！？：；、—《【"
+_ANSWER_COMPARISON_TERMINATORS = ".,;!?，。！？；：、)]}’”》】"
+_ANSWER_COMPARISON_CONNECTORS = ("并且", "and", "or", "且", "或")
+_ANSWER_CITATION_RE = re.compile(r"\[(\d+)\]")
 
 
 def _answer_variants(answer):
@@ -3340,56 +3340,102 @@ def _answer_variants(answer):
     return variants if html_lib.unescape(current) == current else None
 
 
-def _has_html_tag_open(value):
-    """Recognize generic HTML/SVG/MathML tag-open grammar, not a tag list."""
-    start = 0
-    while True:
-        position = value.find("<", start)
-        if position < 0:
-            return False
-        cursor = position + 1
-        if cursor < len(value) and value[cursor] in "!?":
-            return True
-        if cursor < len(value) and value[cursor] == "/":
-            cursor += 1
+def _operand_left(value, operator_index):
+    cursor = operator_index - 1
+    while cursor >= 0 and value[cursor].isspace():
+        cursor -= 1
+    end = cursor + 1
+    while cursor >= 0 and (value[cursor].isalnum() or value[cursor] == "_"):
+        cursor -= 1
+    return (cursor + 1, end) if cursor + 1 < end else None
+
+
+def _operand_right(value, operator_index):
+    cursor = operator_index + 1
+    if cursor < len(value) and value[cursor] == "=":
+        cursor += 1
+    while cursor < len(value) and value[cursor].isspace():
+        cursor += 1
+    start = cursor
+    while cursor < len(value) and (value[cursor].isalnum() or value[cursor] == "_"):
+        cursor += 1
+    return (start, cursor) if start < cursor else None
+
+
+def _comparison_tail_is_allowed(value, operand_end):
+    cursor = operand_end
+    while cursor < len(value) and value[cursor].isspace():
+        cursor += 1
+    if cursor >= len(value):
+        return True
+    if value[cursor] in "<>":
+        return True
+    if value[cursor] in _ANSWER_COMPARISON_TERMINATORS:
+        return True
+    if _ANSWER_CITATION_RE.match(value, cursor):
+        return True
+    for connector in _ANSWER_COMPARISON_CONNECTORS:
+        if value[cursor:cursor + len(connector)].casefold() != connector:
+            continue
+        after = cursor + len(connector)
         if (
-            cursor < len(value)
-            and value[cursor].isascii()
-            and value[cursor].isalpha()
+            connector in {"and", "or"}
+            and after < len(value)
+            and value[after].isascii()
+            and value[after].isalpha()
         ):
-            cursor += 1
-            while cursor < len(value) and (
-                value[cursor].isascii()
-                and (value[cursor].isalnum() or value[cursor] in ":._-")
-            ):
-                cursor += 1
-            before = value[position - 1] if position else ""
-            if cursor < len(value) and value[cursor] == ">":
-                return True
-            if (
-                cursor < len(value)
-                and (value[cursor].isspace() or value[cursor] == "/")
-                and value.find(">", cursor) >= 0
-            ):
-                return True
-            if not before or before.isspace() or before in _ANSWER_TAG_BOUNDARY:
-                return True
-            if cursor < len(value) and value[cursor] == "/":
-                return True
-            if cursor < len(value) and value[cursor].isspace():
-                remainder = value[cursor:].lstrip()
-                attr_end = 0
-                while attr_end < len(remainder) and (
-                    remainder[attr_end].isascii()
-                    and (
-                        remainder[attr_end].isalnum()
-                        or remainder[attr_end] in ":._-"
-                    )
-                ):
-                    attr_end += 1
-                if attr_end:
-                    return True
-        start = position + 1
+            continue
+        return True
+    return False
+
+
+def _has_unsafe_angle_syntax(value):
+    masked = list(value)
+    for index, char in enumerate(value):
+        if char not in "<>":
+            continue
+        left = _operand_left(value, index)
+        right = _operand_right(value, index)
+        if left and right and _comparison_tail_is_allowed(value, right[1]):
+            masked[index] = " "
+    return "<" in masked or ">" in masked
+
+
+def _decimal_left(value, slash_index):
+    cursor = slash_index - 1
+    while cursor >= 0 and value[cursor].isspace():
+        cursor -= 1
+    end = cursor + 1
+    while cursor >= 0 and value[cursor].isascii() and value[cursor].isdigit():
+        cursor -= 1
+    start = cursor + 1
+    if start == end:
+        return None
+    if cursor >= 0 and (value[cursor].isalnum() or value[cursor] in "._"):
+        return None
+    return start, end
+
+
+def _decimal_right(value, slash_end):
+    cursor = slash_end
+    while cursor < len(value) and value[cursor].isspace():
+        cursor += 1
+    start = cursor
+    while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
+        cursor += 1
+    if start == cursor:
+        return None
+    if cursor < len(value) and (value[cursor].isalnum() or value[cursor] in "._"):
+        return None
+    return start, cursor
+
+
+def _is_floor_division(value, slash_start, slash_end):
+    return bool(
+        slash_end - slash_start == 2
+        and _decimal_left(value, slash_start)
+        and _decimal_right(value, slash_end)
+    )
 
 
 def _bounded_percent_decode(value):
@@ -3478,21 +3524,19 @@ def _has_network_path_url(value):
         position = value.find("//", start)
         if position < 0:
             return False
-        before = value[position - 1] if position else ""
-        if before and not before.isspace() and before not in _ANSWER_NETWORK_BOUNDARY:
-            start = position + 2
-            continue
         cursor = position + 2
         while cursor < len(value) and value[cursor] == "/":
             cursor += 1
-        if (
-            cursor >= len(value)
-            or value[cursor].isspace()
-            or value[cursor] in _ANSWER_NETWORK_TOKEN_END
-        ):
+        if cursor - position >= 3:
+            return True
+        if _is_floor_division(value, position, cursor):
             start = cursor
             continue
-        return True
+        while cursor < len(value) and value[cursor].isspace():
+            cursor += 1
+        if cursor < len(value):
+            return True
+        start = cursor
 
 
 def _has_bare_url_token(value):
@@ -3514,7 +3558,7 @@ def _has_uncontrolled_answer_reference(answer):
     if variants is None:
         return True
     for variant in variants:
-        if _has_html_tag_open(variant):
+        if _has_unsafe_angle_syntax(variant):
             return True
         if (
             _ANSWER_SCHEME_URL_RE.search(variant)
