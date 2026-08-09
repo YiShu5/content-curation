@@ -8,10 +8,13 @@ import html
 import os
 import time
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from flask import Flask, render_template, abort, request, send_file, redirect, url_for
+from markupsafe import Markup
 
 import re as _re
 from urllib.parse import quote as _urlquote
@@ -25,6 +28,79 @@ try:
 except ImportError:
     def _render_markdown(text):
         return html.escape(text or '').replace('\n', '<br>')
+
+
+_ANSWER_MARKDOWN_TAGS = {
+    "blockquote", "br", "code", "em", "h1", "h2", "h3", "h4", "h5",
+    "h6", "hr", "li", "ol", "p", "pre", "strong", "ul",
+}
+_ANSWER_VOID_TAGS = {"br", "hr"}
+
+
+class _AnswerMarkdownHtml(HTMLParser):
+    """Keep formatting emitted by Markdown, but never links, images, or raw HTML."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.parts = []
+        self.open_tags = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in _ANSWER_MARKDOWN_TAGS:
+            self.parts.append(f"<{tag}>")
+            if tag not in _ANSWER_VOID_TAGS:
+                self.open_tags.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if self.open_tags and self.open_tags[-1] == tag:
+            self.open_tags.pop()
+            self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        self.parts.append(html.escape(data, quote=False))
+
+    def handle_entityref(self, name):
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name):
+        self.parts.append(f"&#{name};")
+
+
+def _render_answer_markdown(text):
+    """Render model prose while stripping model-authored links, images, and HTML."""
+    source = html.escape(text if isinstance(text, str) else "", quote=False)
+    rendered = (
+        _md_lib.markdown(source, extensions=["extra"])
+        if "_md_lib" in globals()
+        else source.replace("\n", "<br>")
+    )
+    parser = _AnswerMarkdownHtml()
+    parser.feed(rendered)
+    parser.close()
+    return Markup("".join(parser.parts))
+
+
+def _safe_url(value, *, external_only=False):
+    """Return only normal web URLs or safe in-site absolute paths."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value or "\\" in value or any(ord(char) < 32 for char in value):
+        return ""
+    try:
+        parsed = urlsplit(value)
+    except (TypeError, ValueError, UnicodeError):
+        return ""
+    if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
+        return value
+    if external_only or parsed.scheme or parsed.netloc:
+        return ""
+    return value if value.startswith("/") and not value.startswith("//") else ""
 
 def _strip_markdown(text):
     """剥除 Markdown 符号，返回纯文本（用于摘要预览）"""
@@ -94,12 +170,14 @@ from daily_issues import (
     validate_issue_date,
 )
 import daily_editor
+import judgment
 
 app = Flask(__name__)
 app.config.from_object(Config)
 if app.config["BLOG_ADMIN_PASSWORD"] and app.config["SECRET_KEY"] == "content-curation-blog-2026":
     raise RuntimeError("set a private SECRET_KEY before enabling admin login")
 app.jinja_env.filters['markdown'] = _render_markdown
+app.jinja_env.filters['answer_markdown'] = _render_answer_markdown
 app.jinja_env.filters['strip_md'] = _strip_markdown
 
 
@@ -229,6 +307,13 @@ def _local_now():
     return datetime.now(ZoneInfo(app.config["BLOG_TIMEZONE"]))
 
 
+def _topic_overrides():
+    path = app.config.get("TOPIC_OVERRIDES_PATH") or (
+        Path(__file__).parent.parent / "config" / "topic-overrides.json"
+    )
+    return judgment.load_topic_overrides(path)
+
+
 def _stable_issue_url(issue_date):
     base = str(app.config.get("PUBLIC_BASE_URL") or "").rstrip("/")
     if base:
@@ -259,8 +344,11 @@ def _issue_view(issue, *, is_home, daily_error=""):
         except (DailyIssueCorrupt, DailyIssueConflict, ValueError) as exc:
             draft_available = False
             draft_message = str(exc)
+    issue_view = judgment.prepare_issue(
+        issue, _issue_store().list_issues(), overrides=_topic_overrides()
+    ) if issue else None
     return {
-        "issue": issue,
+        "issue": issue_view,
         "daily_error": daily_error,
         "is_home": is_home,
         "is_current_day": issue_date == today,
@@ -516,6 +604,24 @@ def daily_issue(issue_date):
     return render_template("daily.html", **_issue_view(issue, is_home=False))
 
 
+@app.get("/topic/<topic_id>")
+def topic_timeline(topic_id):
+    if not _re.fullmatch(r"[A-Za-z0-9._:-]{1,96}", str(topic_id or "")):
+        abort(404)
+    issues = _issue_store().list_issues()
+    timeline = judgment.build_topic_timeline(
+        issues, topic_id, overrides=_topic_overrides()
+    )
+    if not timeline:
+        abort(404)
+    return render_template(
+        "topic_timeline.html",
+        topic_id=topic_id,
+        topic_title=timeline[0]["title"],
+        timeline=timeline,
+    )
+
+
 # 问句型查询的标志词（命中则走「AI 综合回答」，否则纯列卡片）
 _Q_MARKERS = ("?", "？", "啥", "什么", "怎么", "如何", "为什么", "哪些", "哪几", "哪个",
               "对比", "区别", "总结", "概况", "趋势", "看法", "观点", "这周", "本周",
@@ -530,7 +636,11 @@ def _is_question(q):
 def search():
     query = (request.args.get("q") or "").strip()
     if not query:
-        return render_template("search.html", query="", results=[], answer="", error="")
+        return render_template(
+            "search.html", query="", results=[], answer="",
+            answer_citation_ids=[], answer_citations={},
+            answer_fallback=False, error="",
+        )
 
     records = load_archive_records()
     import embeddings
@@ -538,11 +648,18 @@ def search():
     try:
         hits = embeddings.search(query, records)
     except embeddings.EmbeddingError as e:
-        return render_template("search.html", query=query, results=[], answer="", error=str(e))
+        return render_template(
+            "search.html", query=query, results=[], answer="",
+            answer_citation_ids=[], answer_citations={},
+            answer_fallback=False, error=str(e),
+        )
     except Exception as e:
         print(f"[ERROR] 语义搜索失败: {e}")
-        return render_template("search.html", query=query, results=[], answer="",
-                               error="语义搜索出错，请稍后重试。")
+        return render_template(
+            "search.html", query=query, results=[], answer="",
+            answer_citation_ids=[], answer_citations={},
+            answer_fallback=False, error="语义搜索出错，请稍后重试。",
+        )
 
     # 把相似度分附到 record 上，方便模板展示
     results = []
@@ -553,15 +670,48 @@ def search():
 
     # 问句型查询 → 综合「库 + 本周 AI HOT」生成一段 AI 回答（智能判断；失败不影响列表）
     answer = ""
+    answer_citation_ids = []
+    answer_citations = {}
+    answer_fallback = False
     if _is_question(query):
         try:
-            answer = today_signal.answer_query(query, results)  # 用全量 top 结果作上下文
+            bundle = today_signal.answer_query_bundle(query, results)
+            candidate_answer = str(bundle.get("answer") or "")
+            requested_ids = list(bundle.get("citation_ids") or []) if candidate_answer else []
+            supplied_citations = dict(bundle.get("citations") or {}) if candidate_answer else {}
+            for citation_id in requested_ids:
+                source = supplied_citations.get(citation_id)
+                if not isinstance(source, dict):
+                    continue
+                is_external = source.get("is_external") is True
+                url = _safe_url(source.get("url"), external_only=is_external)
+                if not url:
+                    continue
+                answer_citation_ids.append(citation_id)
+                answer_citations[citation_id] = {
+                    "title": source.get("title") if isinstance(source.get("title"), str) else "",
+                    "url": url,
+                    "source": source.get("source") if isinstance(source.get("source"), str) else "",
+                    "published_at": source.get("published_at") if isinstance(source.get("published_at"), str) else "",
+                    "is_external": is_external,
+                }
+            if answer_citation_ids and len(answer_citation_ids) == len(requested_ids):
+                answer = candidate_answer
         except Exception as e:
             print(f"[WARN] AI 回答生成失败: {e}")
         if answer:
             results = results[:4]  # 有回答时，卡片只留少量「依据」，不刷屏
+        else:
+            answer_citation_ids = []
+            answer_citations = {}
+            answer_fallback = True
 
-    return render_template("search.html", query=query, results=results, answer=answer, error="")
+    return render_template(
+        "search.html", query=query, results=results, answer=answer,
+        answer_citation_ids=answer_citation_ids,
+        answer_citations=answer_citations,
+        answer_fallback=answer_fallback, error="",
+    )
 
 
 @app.route("/article/<record_id>")

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ topic_title }}｜话题时间线 · 降噪{% endblock %}
+{% block body_class %}daily-page{% endblock %}
+{% block content %}
+<section class="topic-timeline" aria-labelledby="timelineTitle">
+  <a class="timeline-back" href="{{ url_for('daily_archive') }}">← 返回往期简报</a>
+  <header>
+    <p>话题时间线 · {{ timeline|length }} 次记录</p>
+    <h1 id="timelineTitle">{{ topic_title }}</h1>
+    <span>只串联相同话题标识的已发布记录，不用标题相似度猜测。</span>
+  </header>
+  <ol>
+    {% for row in timeline %}
+    <li>
+      <time datetime="{{ row.issue_date }}">{{ row.issue_date|replace('-', '.') }}</time>
+      <div>
+        <h2>{{ row.title }}</h2>
+        <p><strong>变化</strong>{{ row.new_information }}</p>
+        <p><strong>影响</strong>{{ row.importance_reason }}</p>
+        {% if row.uncertainties %}<p><strong>未知</strong>{{ row.uncertainties }}</p>{% endif %}
+        <span class="timeline-verification">{{ row.verification_label }}{% if row.verified_source_count %} · {{ row.verified_source_count }} 条已核验依据{% endif %}</span>
+        <a href="{{ url_for('daily_issue', issue_date=row.issue_date) }}#topic-{{ row.topic_id }}">查看第 {{ '%03d'|format(row.issue_number) }} 期 →</a>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endblock %}

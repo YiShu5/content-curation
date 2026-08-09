@@ -21,12 +21,30 @@
     <h1 class="search-title">语义搜索</h1>
     <p class="search-meta">输入一句话，按「意思」检索最相关的内容。</p>
     {% endif %}
+    <form class="search-form" action="{{ url_for('search') }}" method="get" role="search">
+        <label class="sr-only" for="searchQuery">输入问题或主题</label>
+        <input id="searchQuery" type="search" name="q" value="{{ query }}" placeholder="例如：最近 Agent 产品有哪些值得复用的方法？" autocomplete="off" required>
+        <button type="submit">搜索</button>
+    </form>
 </section>
 
 {% if answer %}
-<section class="search-answer">
-    <div class="sa-head">🤖 AI 回答 <span class="sa-sub">综合你的库 + 本周全网 AI 资讯</span></div>
-    <div class="sa-body">{{ answer | markdown | safe }}</div>
+<section class="search-answer" aria-labelledby="answerTitle">
+    <div class="sa-head" id="answerTitle">AI 基于检索材料整理 <span class="sa-sub">回答中的编号对应下方来源，请自行核对具体判断</span></div>
+    <div class="sa-body">{{ answer | answer_markdown }}</div>
+    <ol class="answer-sources" aria-label="回答依据">
+        {% for citation_id in answer_citation_ids %}
+        {% set source = answer_citations.get(citation_id) %}
+        {% if source %}
+        <li>
+            <a href="{{ source.url }}"{% if source.is_external %} target="_blank" rel="noopener noreferrer"{% endif %}>
+                <strong>[{{ citation_id }}]</strong> {{ source.title }}
+            </a>
+            <span>{{ source.source }}{% if source.published_at %} · {{ source.published_at }}{% endif %}</span>
+        </li>
+        {% endif %}
+        {% endfor %}
+    </ol>
 </section>
 {% endif %}
 
@@ -34,6 +52,8 @@
 <div class="empty-state">
     <p>{{ error }}</p>
 </div>
+{% elif answer_fallback %}
+<div class="search-fallback" role="status">AI 综合暂不可用，已显示普通搜索结果。</div>
 {% elif query and not results and not answer %}
 <div class="empty-state">
     <p>没有找到与「{{ query }}」相关的内容。</p>
@@ -41,7 +61,7 @@
 {% endif %}
 
 {% if results %}
-{% if answer %}<div class="search-results-label">📚 依据 · 库里相关内容</div>{% endif %}
+{% if answer %}<div class="search-results-label">📚 相关深度内容</div>{% endif %}
 <section class="card-grid" id="card-grid">
     {% for r in results %}
     {% include "_card.html" %}
