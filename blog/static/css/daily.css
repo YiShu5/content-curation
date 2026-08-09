@@ -4,6 +4,12 @@
 .site-nav { display: flex; align-items: center; gap: 22px; margin-left: auto; }
 .site-nav a { color: #55585c; font-size: 13px; font-weight: 700; text-decoration: none; }
 .site-nav a:hover, .site-nav a:focus-visible { color: #181a1d; text-decoration: underline; text-underline-offset: 5px; }
+.site-nav a:focus-visible,
+.logo:focus-visible,
+button:focus-visible {
+  outline: 3px solid rgba(55, 127, 172, .42);
+  outline-offset: 3px;
+}
 
 body.daily-page { background: #f7f3ed; color: #181a1d; }
 body.daily-page .container { max-width: 1180px; }

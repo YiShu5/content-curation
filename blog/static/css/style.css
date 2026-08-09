@@ -1064,8 +1064,11 @@ a { color: inherit; text-decoration: none; }
     .hero { padding: 40px 20px 28px; }
     .hero-title { font-size: 36px; }
     .card-title { font-size: 15px; }
-    .d-hero { height: 40vh; min-height: 220px; }
-    .d-hero-title { font-size: 20px; }
+    .d-hero { width: 100%; margin-left: 0; height: 40vh; min-height: 220px; }
+    .d-hero-title { font-size: 20px; overflow-wrap: anywhere; }
+    .d-hero-info { min-width: 0; }
+    .d-hero-info span,
+    .d-hero-link { max-width: 100%; overflow-wrap: anywhere; }
     .d-prose { font-size: 15px; }
     .d-bar-row { grid-template-columns: 78px 1fr 40px; }
 }

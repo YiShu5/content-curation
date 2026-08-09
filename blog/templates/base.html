@@ -30,9 +30,9 @@
                 </a>
             </div>
             <nav class="site-nav" aria-label="主导航">
-                <a href="{{ url_for('daily_archive') }}">往期简报</a>
-                <a href="{{ url_for('library') }}">深度内容库</a>
-                <a href="{{ url_for('search') }}">搜索</a>
+                <a href="{{ url_for('daily_archive') }}"{% if request.endpoint in ('daily_archive', 'daily_issue') %} aria-current="page"{% endif %}>往期简报</a>
+                <a href="{{ url_for('library') }}"{% if request.endpoint == 'library' %} aria-current="page"{% endif %}>深度内容库</a>
+                <a href="{{ url_for('search') }}"{% if request.endpoint == 'search' %} aria-current="page"{% endif %}>搜索</a>
             </nav>
             {% block header_actions %}{% endblock %}
         </div>
