@@ -46,8 +46,8 @@ for test_file in blog/test_*.py; do
   fi
 done
 
-node --check scripts/rewrite.js
-node --check scripts/sync-feishu.js
+node scripts/test-product-schema.mjs
+node scripts/test-rewrite-format.mjs
 "$ROOT_PYTHON" -m compileall -q scripts
 "$BLOG_PYTHON" -m compileall -q blog
 git diff --check
