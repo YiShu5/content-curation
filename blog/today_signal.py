@@ -3306,26 +3306,9 @@ def _top_news(news, n):
                                        -(x.get("score") or 0)))[:n]
 
 
-_ANSWER_HTML_TAG_NAMES = (
-    "a|abbr|address|area|article|aside|audio|b|base|bdi|bdo|blockquote|"
-    "body|br|button|canvas|caption|cite|code|col|colgroup|data|datalist|"
-    "dd|del|details|dfn|dialog|div|dl|dt|em|embed|fieldset|figcaption|"
-    "figure|footer|form|h1|h2|h3|h4|h5|h6|head|header|hgroup|hr|html|i|"
-    "iframe|img|input|ins|kbd|label|legend|li|link|main|map|mark|menu|"
-    "meta|meter|nav|noscript|object|ol|optgroup|option|output|p|picture|"
-    "pre|progress|q|rp|rt|ruby|s|samp|script|search|section|select|slot|"
-    "small|source|span|strong|style|sub|summary|sup|table|tbody|td|"
-    "template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|wbr"
-)
-_ANSWER_HTML_RE = re.compile(
-    rf"<(?:/?(?:{_ANSWER_HTML_TAG_NAMES})(?=[\s/>])[^>]*|"
-    r"/?[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9:._-]+[^>]*|[!?][^>]*)>",
-    re.IGNORECASE,
-)
-_ANSWER_INCOMPLETE_HTML_RE = re.compile(
-    rf"</?(?:{_ANSWER_HTML_TAG_NAMES})(?=[\s/>]|$)|<(?:!--|!doctype|\?)",
-    re.IGNORECASE,
-)
+_ANSWER_MAX_CHARS = 12_000
+_ANSWER_ENTITY_DECODE_ROUNDS = 6
+_ANSWER_PERCENT_DECODE_ROUNDS = 3
 _ANSWER_SCHEME_URL_RE = re.compile(
     r"(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]{1,31}://", re.IGNORECASE
 )
@@ -3333,67 +3316,193 @@ _ANSWER_OPAQUE_URL_RE = re.compile(
     r"(?<![\w.+-])(?:javascript|data|mailto|tel|file|blob|about):",
     re.IGNORECASE,
 )
-_ANSWER_BARE_DOMAIN_RE = re.compile(
-    r"(?<![\w@-])(?:www\.)?"
-    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
-    r"[A-Za-z]{2,63}(?::\d{1,5})?(?:[/#?][^\s]*)?",
-    re.IGNORECASE,
-)
-_ANSWER_ROOT_PATH_RE = re.compile(
-    r"(?<![\w/])/(?![/\s])(?:[A-Za-z0-9._~!$&'()*+,;=:@%-]+/?)+"
-)
-_ANSWER_PROTOCOL_RELATIVE_RE = re.compile(
-    r"(?<![:/])//(?=[A-Za-z0-9\[])[A-Za-z0-9\[\].:_-]+(?:[/#?][^\s]*)?",
-    re.IGNORECASE,
-)
-_ANSWER_LOCALHOST_RE = re.compile(
-    r"(?<![\w.-])localhost(?::\d{1,5}(?:[/#?][^\s]*)?|[/#?][^\s]*)",
-    re.IGNORECASE,
-)
-_ANSWER_IPV4_URL_RE = re.compile(
-    r"(?<![\w.])(?P<host>(?:\d{1,3}\.){3}\d{1,3})"
-    r"(?::\d{1,5}(?:[/#?][^\s]*)?|[/#?][^\s]*)"
-)
+_ANSWER_URL_LEFT_TRIM = "([{<'\"\u2018\u201c《【"
+_ANSWER_URL_RIGHT_TRIM = ".,;!)]}>'\"\u2019\u201d，。！？；、》】"
+_ANSWER_NETWORK_BOUNDARY = "([{<'\"\u2018\u201c，。！？：；、—《【"
+_ANSWER_NETWORK_TOKEN_END = "<>\"'\u2018\u2019\u201c\u201d，。！？；、）】》"
 
 
 def _answer_variants(answer):
-    """Expose entity-encoded structures without changing displayed prose."""
+    """Bound entity decoding; None means an intentionally fail-closed input."""
+    if len(answer) > _ANSWER_MAX_CHARS:
+        return None
     variants = [answer]
     current = answer
-    for _ in range(4):
+    for _ in range(_ANSWER_ENTITY_DECODE_ROUNDS):
         decoded = html_lib.unescape(current)
         if decoded == current:
-            break
+            return variants
+        if len(decoded) > _ANSWER_MAX_CHARS:
+            return None
         variants.append(decoded)
         current = decoded
-    return variants
+    return variants if html_lib.unescape(current) == current else None
 
 
-def _has_schemeless_ip_url(value):
-    for match in _ANSWER_IPV4_URL_RE.finditer(value):
+def _has_html_tag_open(value):
+    """Recognize generic HTML/SVG/MathML tag-open grammar, not a tag list."""
+    start = 0
+    while True:
+        position = value.find("<", start)
+        if position < 0:
+            return False
+        cursor = position + 1
+        if cursor < len(value) and value[cursor] in "!?":
+            return True
+        if cursor < len(value) and value[cursor] == "/":
+            cursor += 1
+        if (
+            cursor < len(value)
+            and value[cursor].isascii()
+            and value[cursor].isalpha()
+        ):
+            cursor += 1
+            while cursor < len(value) and (
+                value[cursor].isascii()
+                and (value[cursor].isalnum() or value[cursor] in ":._-")
+            ):
+                cursor += 1
+            if cursor == len(value) or value[cursor].isspace() or value[cursor] in "/>":
+                return True
+        start = position + 1
+
+
+def _bounded_percent_decode(value):
+    current = value
+    for _ in range(_ANSWER_PERCENT_DECODE_ROUNDS):
         try:
-            ipaddress.ip_address(match.group("host"))
-        except ValueError:
-            continue
+            decoded = unquote(current, errors="strict")
+        except (UnicodeDecodeError, UnicodeError, ValueError):
+            return None
+        if decoded == current:
+            return current
+        current = decoded
+    try:
+        return current if unquote(current, errors="strict") == current else None
+    except (UnicodeDecodeError, UnicodeError, ValueError):
+        return None
+
+
+def _ascii_dns_host(host, *, allow_single_label):
+    host = str(host or "").rstrip(".")
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
         return True
+    except ValueError:
+        pass
+    if host.casefold() == "localhost":
+        return True
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except (UnicodeError, UnicodeDecodeError):
+        return False
+    if len(ascii_host) > 253:
+        return False
+    labels = ascii_host.split(".")
+    if not allow_single_label and len(labels) < 2:
+        return False
+    for label in labels:
+        if (
+            not label
+            or len(label) > 63
+            or label.startswith("-")
+            or label.endswith("-")
+            or not all(char.isalnum() or char == "-" for char in label)
+        ):
+            return False
+    if len(labels) == 1:
+        return any(char.isalpha() for char in labels[0])
+    return any(char.isalpha() for char in labels[-1])
+
+
+def _is_url_authority(token, *, allow_single_label):
+    decoded = _bounded_percent_decode(token)
+    if decoded is None:
+        return "%" in token
+    decoded = decoded.strip(_ANSWER_URL_RIGHT_TRIM)
+    authority = re.split(r"[/#?]", decoded, maxsplit=1)[0]
+    if (
+        not authority
+        or "\\" in authority
+        or any(ord(char) < 32 for char in authority)
+    ):
+        return False
+    try:
+        parsed = urlsplit("//" + authority)
+        host = parsed.hostname
+        parsed.port
+    except (TypeError, ValueError, UnicodeError):
+        return False
+    return _ascii_dns_host(host, allow_single_label=allow_single_label)
+
+
+def _answer_tokens(value):
+    start = 0
+    for index, char in enumerate(value):
+        if char.isspace():
+            if start < index:
+                yield value[start:index]
+            start = index + 1
+    if start < len(value):
+        yield value[start:]
+
+
+def _has_network_path_url(value):
+    start = 0
+    while True:
+        position = value.find("//", start)
+        if position < 0:
+            return False
+        before = value[position - 1] if position else ""
+        if before and not before.isspace() and before not in _ANSWER_NETWORK_BOUNDARY:
+            start = position + 2
+            continue
+        cursor = position + 2
+        if cursor >= len(value) or value[cursor].isspace():
+            start = cursor
+            continue
+        end = cursor
+        while (
+            end < len(value)
+            and not value[end].isspace()
+            and value[end] not in _ANSWER_NETWORK_TOKEN_END
+        ):
+            end += 1
+        token = value[cursor:end]
+        if _is_url_authority(token, allow_single_label=True):
+            return True
+        start = position + 2
+
+
+def _has_bare_url_token(value):
+    for raw_token in _answer_tokens(value):
+        token = raw_token.strip(_ANSWER_URL_LEFT_TRIM + _ANSWER_URL_RIGHT_TRIM)
+        if not token or token.startswith("//"):
+            continue
+        if token.startswith("/"):
+            if len(token) > 1 and not token[1].isspace():
+                return True
+            continue
+        if _is_url_authority(token, allow_single_label=False):
+            return True
     return False
 
 
 def _has_uncontrolled_answer_reference(answer):
-    patterns = (
-        _ANSWER_HTML_RE,
-        _ANSWER_INCOMPLETE_HTML_RE,
-        _ANSWER_SCHEME_URL_RE,
-        _ANSWER_OPAQUE_URL_RE,
-        _ANSWER_BARE_DOMAIN_RE,
-        _ANSWER_ROOT_PATH_RE,
-        _ANSWER_PROTOCOL_RELATIVE_RE,
-        _ANSWER_LOCALHOST_RE,
-    )
-    for variant in _answer_variants(answer):
-        if any(pattern.search(variant) for pattern in patterns):
+    variants = _answer_variants(answer)
+    if variants is None:
+        return True
+    for variant in variants:
+        if _has_html_tag_open(variant):
             return True
-        if _has_schemeless_ip_url(variant):
+        if (
+            _ANSWER_SCHEME_URL_RE.search(variant)
+            or _ANSWER_OPAQUE_URL_RE.search(variant)
+        ):
+            return True
+        if _has_network_path_url(variant) or _has_bare_url_token(variant):
             return True
         if re.search(r"!?\[[^\]]+\]\([^\)]+\)", variant):
             return True
@@ -3402,7 +3511,10 @@ def _has_uncontrolled_answer_reference(answer):
 
 def validated_answer_text(answer, allowed_citation_ids):
     """Keep prose only when every rendered reference is server-controlled."""
-    answer = str(answer or "").strip()
+    answer = str(answer or "")
+    if len(answer) > _ANSWER_MAX_CHARS:
+        return ""
+    answer = answer.strip()
     if not answer or _has_uncontrolled_answer_reference(answer):
         return ""
     allowed = {

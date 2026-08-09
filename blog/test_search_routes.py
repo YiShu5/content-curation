@@ -1,5 +1,6 @@
 """Regression tests for server-controlled search answers and citations."""
 
+import html as html_lib
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -128,6 +129,18 @@ def test_model_authored_protocol_relative_and_local_urls_invalidate_answer():
         }
 
 
+def test_unicode_percent_encoded_and_ipv6_network_paths_invalidate_answer():
+    for authored_url in (
+        "//例子.测试/private",
+        "//%31%32%37%2e0%2e0%2e1/private",
+        "//[::1]/private",
+        "//localhost:5055/private",
+    ):
+        assert _generated_bundle(f"去看 {authored_url}。[1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
 def test_encoded_and_incomplete_model_html_invalidates_answer():
     for authored_html in (
         "&lt;img src=x&gt;",
@@ -141,13 +154,42 @@ def test_encoded_and_incomplete_model_html_invalidates_answer():
         }
 
 
+def test_unknown_svg_mathml_and_deeply_encoded_html_invalidate_answer():
+    deeply_encoded = "<svg onload=bad>"
+    for _ in range(8):
+        deeply_encoded = html_lib.escape(deeply_encoded)
+    for authored_html in (
+        "<svg onload=bad>",
+        "<math><mi>x</mi></math>",
+        "<unknown data-x=1>",
+        "<svg onload=bad",
+        "&lt;svg onload=bad&gt;",
+        deeply_encoded,
+    ):
+        assert _generated_bundle(f"{authored_html} 判断。[1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
 def test_normal_version_number_and_valid_marker_remain_allowed():
     bundle = _generated_bundle("Seedance 2.5 已发布。[1]")
     math_bundle = _generated_bundle("2 < 3，且 5 > 4。[1]")
+    integer_division_bundle = _generated_bundle("10//2=5。[1]")
 
     assert bundle["answer"] == "Seedance 2.5 已发布。[1]"
     assert bundle["citation_ids"] == ["1"]
     assert math_bundle["answer"] == "2 < 3，且 5 > 4。[1]"
+    assert integer_division_bundle["answer"] == "10//2=5。[1]"
+
+
+def test_long_dotted_nonmatch_is_linear_bounded_and_overlong_answer_fails_closed():
+    dotted_nonmatch = ("a." * 100) + "1"
+    bounded = _generated_bundle(f"{dotted_nonmatch} 是版本标识。[1]")
+    overlong = _generated_bundle(("正常判断。" + "a" * 20000) + "[1]")
+
+    assert bounded["answer"] == f"{dotted_nonmatch} 是版本标识。[1]"
+    assert bounded["citation_ids"] == ["1"]
+    assert overlong == {"answer": "", "citation_ids": [], "citations": {}}
 
 
 def test_result_page_keeps_search_input_and_renders_safe_external_citation_attributes():
