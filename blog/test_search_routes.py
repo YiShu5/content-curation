@@ -205,6 +205,22 @@ def test_floor_chinese_punctuation_can_start_chinese_prose():
         assert bundle["citation_ids"] == ["1"]
 
 
+def test_floor_chinese_punctuation_cannot_hide_idna_authority():
+    for answer in (
+        "10//2130706433。例子.测试/private。[1]",
+        "10//2130706433。例子。测试/private。[1]",
+        "10//2130706433。例子．测试/private。[1]",
+        "10//2130706433。例子｡测试/private。[1]",
+    ):
+        assert today_signal.validated_answer_text(answer, ["1"]) == ""
+
+    normal_prose = "10//2=5。结果成立。[1]"
+    assert today_signal.validated_answer_text(
+        normal_prose,
+        ["1"],
+    ) == normal_prose
+
+
 def test_encoded_and_incomplete_model_html_invalidates_answer():
     for authored_html in (
         "&lt;img src=x&gt;",
@@ -266,6 +282,22 @@ def test_standard_single_character_tags_never_use_multiline_comparison_exception
         assert _generated_bundle(f"x<{tag_name}\nb>c [1]") == {
             "answer": "", "citation_ids": [], "citations": {},
         }
+
+
+def test_standard_single_character_tags_with_boolean_attributes_fail_closed():
+    hostile_answers = [
+        f"x<{tag_name.upper()} AND b>c [1]"
+        for tag_name in ("a", "b", "i", "p", "q", "s", "u")
+    ]
+    hostile_answers.extend(("x<a AnD b>c [1]", "x<a or q>c [1]"))
+    for answer in hostile_answers:
+        assert today_signal.validated_answer_text(answer, ["1"]) == ""
+
+    normal_comparison = "x<y AND b>c [1]"
+    assert today_signal.validated_answer_text(
+        normal_comparison,
+        ["1"],
+    ) == normal_comparison
 
 
 def test_incomplete_comparison_clauses_invalidate_answer():

@@ -3393,6 +3393,8 @@ def _has_complete_html_tag(value, allow_simple_multiline=False):
 
         tail = value[name_end:cursor]
         stripped_tail = tail.strip()
+        if tag_name in _ANSWER_STANDARD_ONE_CHAR_TAGS:
+            return True
         if "\n" in tail or "\r" in tail:
             if (
                 allow_simple_multiline
@@ -3804,6 +3806,11 @@ def _has_network_path_url(value):
         while cursor < len(value) and value[cursor] == "/":
             cursor += 1
         if cursor - position >= 3:
+            return True
+        authority_end = cursor
+        while authority_end < len(value) and not value[authority_end].isspace():
+            authority_end += 1
+        if _is_url_authority(value[cursor:authority_end]):
             return True
         if _is_floor_division(value, position, cursor):
             start = cursor
