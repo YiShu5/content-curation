@@ -193,9 +193,9 @@
             <section>
                 <div class="d-prose" id="article-prose">
                     {% if article.summary_md %}
-                    {{ article.summary_md | markdown | safe }}
+                    {{ article.summary_md | markdown }}
                     {% elif article.summary %}
-                    {{ article.summary | markdown | safe }}
+                    {{ article.summary | markdown }}
                     {% endif %}
                 </div>
             </section>

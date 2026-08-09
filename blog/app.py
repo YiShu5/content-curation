@@ -30,24 +30,21 @@ from library_scopes import (
 
 try:
     import markdown as _md_lib
-    def _render_markdown(text):
-        # Fix AI-generated double heading markers e.g. "### ### 子标题"
-        text = _re.sub(r'^(#{1,6}) +#{1,6} +', r'\1 ', text or '', flags=_re.MULTILINE)
-        return _md_lib.markdown(text, extensions=['extra'])
 except ImportError:
-    def _render_markdown(text):
-        return html.escape(text or '').replace('\n', '<br>')
+    _md_lib = None
 
 
-_ANSWER_MARKDOWN_TAGS = {
-    "blockquote", "br", "code", "em", "h1", "h2", "h3", "h4", "h5",
-    "h6", "hr", "li", "ol", "p", "pre", "strong", "ul",
+_SAFE_MARKDOWN_TAGS = {
+    "blockquote", "br", "code", "dd", "div", "dl", "dt", "em", "h1",
+    "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre",
+    "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th",
+    "thead", "tr", "ul",
 }
-_ANSWER_VOID_TAGS = {"br", "hr"}
+_SAFE_MARKDOWN_VOID_TAGS = {"br", "hr"}
 
 
-class _AnswerMarkdownHtml(HTMLParser):
-    """Keep Markdown formatting and add only server-owned citation links."""
+class _SafeMarkdownHtml(HTMLParser):
+    """Keep formatting without accepting model/archive HTML or link attributes."""
 
     def __init__(self, citations=None):
         super().__init__(convert_charrefs=False)
@@ -57,9 +54,9 @@ class _AnswerMarkdownHtml(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
-        if tag in _ANSWER_MARKDOWN_TAGS:
+        if tag in _SAFE_MARKDOWN_TAGS:
             self.parts.append(f"<{tag}>")
-            if tag not in _ANSWER_VOID_TAGS:
+            if tag not in _SAFE_MARKDOWN_VOID_TAGS:
                 self.open_tags.append(tag)
 
     def handle_startendtag(self, tag, attrs):
@@ -100,18 +97,34 @@ class _AnswerMarkdownHtml(HTMLParser):
         self.parts.append(f"&#{name};")
 
 
-def _render_answer_markdown(text, citations=None):
-    """Render model prose while stripping model-authored links, images, and HTML."""
-    source = html.escape(text if isinstance(text, str) else "", quote=False)
+def _render_safe_markdown(text, citations=None):
+    """Render untrusted Markdown with formatting but no authored links or HTML."""
+    source = text if isinstance(text, str) else ""
+    # Fix AI-generated double heading markers e.g. "### ### 子标题".
+    source = _re.sub(
+        r"^(#{1,6}) +#{1,6} +", r"\1 ", source, flags=_re.MULTILINE
+    )
+    # ``<`` and ``&`` are the raw-HTML boundary. Keep Markdown's blockquote
+    # operator ``>`` while still encoding quotes shown inside escaped tags.
+    source = html.escape(source, quote=True).replace("&gt;", ">")
     rendered = (
         _md_lib.markdown(source, extensions=["extra"])
-        if "_md_lib" in globals()
+        if _md_lib is not None
         else source.replace("\n", "<br>")
     )
-    parser = _AnswerMarkdownHtml(citations)
+    parser = _SafeMarkdownHtml(citations)
     parser.feed(rendered)
     parser.close()
     return Markup("".join(parser.parts))
+
+
+def _render_markdown(text):
+    return _render_safe_markdown(text)
+
+
+def _render_answer_markdown(text, citations=None):
+    """Render model prose and link only server-owned citation markers."""
+    return _render_safe_markdown(text, citations)
 
 
 _ENCODED_PATH_BOUNDARY_RE = _re.compile(
@@ -928,6 +941,8 @@ def detail(record_id):
     article = next((r for r in records if r["id"] == record_id), None)
     if not article:
         abort(404)
+    article = dict(article)
+    article["link"] = _safe_url(article.get("link"), external_only=True)
 
     # 相关推荐（基于向量索引，零 API 成本；索引缺失/出错时静默跳过）
     related = []
