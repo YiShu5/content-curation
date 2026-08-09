@@ -318,10 +318,10 @@ def format_message(batch, now_local, max_items=MAX_PER_MSG):
     header_time = now_local.strftime("%m-%d %H:%M")
     lines = []
     if len(batch) == 1:
-        lines.append(f"🔥 盘中热度新高 {header_time}")
+        lines.append(f"🔥 降噪盘中热度新高 {header_time}")
         lines.extend(_item_lines(batch[0], now_local))
     else:
-        lines.append(f"🔥 盘中热度新高 {header_time}（{len(batch)} 条）")
+        lines.append(f"🔥 降噪盘中热度新高 {header_time}（{len(batch)} 条）")
         for index, row in enumerate(batch[:max_items], 1):
             lines.extend(_item_lines(row, now_local, number=index))
         rest = batch[max_items:]
