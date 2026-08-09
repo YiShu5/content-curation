@@ -82,6 +82,34 @@ def test_same_date_override_collision_is_rejected_conservatively():
     ) == []
 
 
+def test_same_date_record_key_override_collision_is_rejected_without_mutation():
+    first = _topic("", "记录一")
+    first.pop("topic_id")
+    first["record_id"] = "record-one"
+    second = _topic("", "记录二")
+    second.pop("topic_id")
+    second["record_id"] = "record-two"
+    issue = {
+        "issue_date": "2026-07-31",
+        "issue_number": 31,
+        "revision": 1,
+        "topics": [first, second],
+    }
+    before = deepcopy(issue)
+    overrides = {
+        "2026-07-31:record:record-one": "topic-colliding-event",
+        "2026-07-31:record:record-two": "topic-colliding-event",
+    }
+
+    assert judgment.historical_topic_key("2026-07-31", first) == (
+        "2026-07-31:record:record-one"
+    )
+    assert judgment.build_topic_timeline(
+        [issue], "topic-colliding-event", overrides=overrides
+    ) == []
+    assert issue == before
+
+
 def test_malformed_override_root_is_ignored():
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "overrides.json"

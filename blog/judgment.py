@@ -89,11 +89,13 @@ def without_same_date_override_collisions(issues, overrides=None):
             if not isinstance(topic, dict):
                 continue
             raw_topic_id = _text(topic.get("topic_id"))
-            if not raw_topic_id:
-                continue
             key = historical_topic_key(issue.get("issue_date"), topic)
+            if not key:
+                continue
             mapped = safe.get(key, "")
-            grouped.setdefault(mapped or raw_topic_id, []).append((key, bool(mapped)))
+            grouped.setdefault(mapped or raw_topic_id or key, []).append(
+                (key, bool(mapped))
+            )
         for rows in grouped.values():
             if len(rows) > 1:
                 conflicts.update(key for key, is_mapped in rows if is_mapped)

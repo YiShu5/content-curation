@@ -11,6 +11,7 @@
 - 每个主题最多 1 个本地关联；全页最多 1 个外部 YouTube 推荐
 """
 import hashlib
+import html as html_lib
 import ipaddress
 import json
 import os
@@ -18,6 +19,7 @@ import re
 import subprocess
 import tempfile
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3305,6 +3307,227 @@ def _top_news(news, n):
                                        -(x.get("score") or 0)))[:n]
 
 
+_ANSWER_MAX_CHARS = 12_000
+_ANSWER_DECODE_ROUNDS = 6
+_ANSWER_NUMERIC_HOST_RE = re.compile(
+    r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
+    r"(?:\.(?:0[xX][0-9A-Fa-f]+|[0-9]+)){0,3}\Z"
+)
+_ANSWER_MARKDOWN_DEFINITION_RE = re.compile(r"(?m)^[ \t]{0,3}\[[^\]\n]+\]:")
+_ANSWER_IDNA_DOT_TRANSLATION = str.maketrans({"．": ".", "｡": "."})
+_ANSWER_TIME_BOUNDARIES = frozenset("，。！？；：、")
+_ANSWER_TIME_RE = re.compile(r"(?<![0-9])([0-9]{2}):([0-9]{2})")
+_ANSWER_CITATION_RE = re.compile(r"\[(\d+)\]")
+
+
+def _answer_variants(answer):
+    """Bound entity + percent decoding; None deliberately fails closed."""
+    if len(answer) > _ANSWER_MAX_CHARS:
+        return None
+    variants = [answer]
+    current = answer
+    for _ in range(_ANSWER_DECODE_ROUNDS):
+        try:
+            decoded = unquote(html_lib.unescape(current), errors="strict")
+        except (UnicodeDecodeError, UnicodeError, ValueError):
+            return None
+        if decoded == current:
+            return variants
+        if len(decoded) > _ANSWER_MAX_CHARS:
+            return None
+        variants.append(decoded)
+        current = decoded
+    try:
+        decoded = unquote(html_lib.unescape(current), errors="strict")
+    except (UnicodeDecodeError, UnicodeError, ValueError):
+        return None
+    return variants if decoded == current else None
+
+
+def _ascii_dns_host(host):
+    host = str(host or "").rstrip(".")
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if host.casefold() == "localhost":
+        return True
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except (UnicodeError, UnicodeDecodeError):
+        return False
+    if len(ascii_host) > 253:
+        return False
+    labels = ascii_host.split(".")
+    if len(labels) < 2:
+        return False
+    for label in labels:
+        if (
+            not label
+            or len(label) > 63
+            or label.startswith("-")
+            or label.endswith("-")
+            or not all(char.isalnum() or char == "-" for char in label)
+        ):
+            return False
+    return any(char.isalpha() for char in labels[-1])
+
+
+def _is_bare_domain_char(char):
+    return char in ".-．｡" or unicodedata.category(char)[0] in {"L", "M", "N"}
+
+
+def _iter_bare_domain_candidates(value):
+    cursor = 0
+    while cursor < len(value):
+        while cursor < len(value) and not _is_bare_domain_char(value[cursor]):
+            cursor += 1
+        start = cursor
+        while cursor < len(value) and _is_bare_domain_char(value[cursor]):
+            cursor += 1
+        end = cursor
+        if cursor < len(value) and value[cursor] == ":":
+            port_end = cursor + 1
+            while (
+                port_end < len(value)
+                and value[port_end].isascii()
+                and value[port_end].isdigit()
+            ):
+                port_end += 1
+            if port_end > cursor + 1:
+                cursor = port_end
+                end = port_end
+        if start < end:
+            yield value[start:end]
+
+
+def _is_time_of_day(candidate):
+    match = re.fullmatch(r"([0-9]{2}):([0-9]{2})", candidate)
+    return bool(
+        match
+        and int(match.group(1)) <= 23
+        and int(match.group(2)) <= 59
+    )
+
+
+def _has_time_with_unsafe_suffix(value):
+    for match in _ANSWER_TIME_RE.finditer(value):
+        if int(match.group(1)) > 23 or int(match.group(2)) > 59:
+            continue
+        if match.end() == len(value):
+            continue
+        suffix = value[match.end()]
+        if suffix.isspace() or suffix in _ANSWER_TIME_BOUNDARIES:
+            continue
+        return True
+    return False
+
+
+def _has_bare_domain(value):
+    for candidate in _iter_bare_domain_candidates(value):
+        if _is_time_of_day(candidate):
+            continue
+        host = candidate.rsplit(":", 1)[0]
+        has_numeric_port = host != candidate
+        host = host.translate(_ANSWER_IDNA_DOT_TRANSLATION).strip(".-")
+        if has_numeric_port and _ANSWER_NUMERIC_HOST_RE.fullmatch(host):
+            return True
+        if "." not in host and host.casefold() != "localhost":
+            continue
+        if _ascii_dns_host(host):
+            return True
+    return False
+
+
+def _has_bracketed_ip_host(value):
+    inside_brackets = False
+    saw_colon = False
+    for char in value:
+        if char == "[":
+            inside_brackets = True
+            saw_colon = False
+        elif char == "]" and inside_brackets:
+            if saw_colon:
+                return True
+            inside_brackets = False
+        elif char == ":" and inside_brackets:
+            saw_colon = True
+    return False
+
+
+def _has_ascii_scheme(value):
+    cursor = 0
+    while cursor < len(value):
+        char = value[cursor]
+        if not (char.isascii() and char.isalpha()):
+            cursor += 1
+            continue
+        cursor += 1
+        while cursor < len(value):
+            char = value[cursor]
+            if not (char.isascii() and (char.isalnum() or char in "+.-")):
+                break
+            cursor += 1
+        if cursor < len(value) and value[cursor] == ":":
+            return True
+    return False
+
+
+def _has_uncontrolled_answer_reference(answer):
+    variants = _answer_variants(answer)
+    if variants is None:
+        return True
+    for variant in variants:
+        if any(delimiter in variant for delimiter in "<>/\\"):
+            return True
+        if _has_ascii_scheme(variant):
+            return True
+        if _has_time_with_unsafe_suffix(variant):
+            return True
+        if _has_bare_domain(variant) or _has_bracketed_ip_host(variant):
+            return True
+        if (
+            "](" in variant
+            or "][" in variant
+            or _ANSWER_MARKDOWN_DEFINITION_RE.search(variant)
+        ):
+            return True
+    return False
+
+
+def validated_answer_text(answer, allowed_citation_ids):
+    """Keep prose only when every rendered reference is server-controlled."""
+    answer = str(answer or "")
+    if len(answer) > _ANSWER_MAX_CHARS:
+        return ""
+    answer = answer.strip()
+    if not answer or _has_uncontrolled_answer_reference(answer):
+        return ""
+    allowed = {
+        str(citation_id)
+        for citation_id in (allowed_citation_ids or [])
+        if str(citation_id).isdigit()
+    }
+    cleaned = re.sub(
+        r"\[(\d+)\]",
+        lambda match: match.group(0) if match.group(1) in allowed else "",
+        answer,
+    ).strip()
+    if not any(citation_id in allowed for citation_id in re.findall(r"\[(\d+)\]", cleaned)):
+        return ""
+    return cleaned
+
+
+def _article_citation_url(record_id):
+    record_id = str(record_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}", record_id):
+        return ""
+    return "/article/" + quote(record_id, safe="")
+
+
 def answer_query_bundle(query, lib_results, days=7):
     """Return an answer whose citations are entirely controlled by retrieval."""
     empty = {"answer": "", "citation_ids": [], "citations": {}}
@@ -3326,10 +3549,13 @@ def answer_query_bundle(query, lib_results, days=7):
     library_lines = []
     news_lines = []
     for row in library_materials:
+        article_url = _article_citation_url(row.get("id"))
+        if not article_url:
+            continue
         citation_id = str(len(citation_catalog) + 1)
         citation_catalog[citation_id] = {
             "title": str(row.get("title") or ""),
-            "url": "/article/" + quote(str(row["id"]), safe=""),
+            "url": article_url,
             "source": str(row.get("creator") or row.get("platform") or "深度精选"),
             "published_at": str(row.get("pub_date") or ""),
             "is_external": False,
@@ -3357,23 +3583,15 @@ def answer_query_bundle(query, lib_results, days=7):
     nl = "\n".join(news_lines) or "（无）"
     data = _chat_json(_ANSWER_PROMPT.format(query=query, lib=lib, news=nl), temperature=0.3)
     answer = str(data.get("answer") or "").strip() if isinstance(data, dict) else ""
-    # Citation metadata never comes from model text. Model-authored links make
-    # the synthesis unusable; ordinary search results remain available.
-    if (
-        not answer
-        or re.search(r"https?://", answer, flags=re.IGNORECASE)
-        or re.search(r"\[[^\]]+\]\([^\)]+\)", answer)
-    ):
+    # Citation metadata never comes from model text. Model-authored references
+    # make the synthesis unusable; ordinary search results remain available.
+    answer = validated_answer_text(answer, citation_catalog)
+    if not answer:
         return empty
     citation_ids = []
     for citation_id in re.findall(r"\[(\d+)\]", answer):
         if citation_id in citation_catalog and citation_id not in citation_ids:
             citation_ids.append(citation_id)
-    answer = re.sub(
-        r"\[(\d+)\]",
-        lambda match: match.group(0) if match.group(1) in citation_catalog else "",
-        answer,
-    ).strip()
     if not citation_ids:
         return empty
     return {

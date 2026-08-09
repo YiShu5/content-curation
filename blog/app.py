@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from flask import Flask, render_template, abort, request, send_file, redirect, url_for
@@ -47,12 +47,13 @@ _ANSWER_VOID_TAGS = {"br", "hr"}
 
 
 class _AnswerMarkdownHtml(HTMLParser):
-    """Keep formatting emitted by Markdown, but never links, images, or raw HTML."""
+    """Keep Markdown formatting and add only server-owned citation links."""
 
-    def __init__(self):
+    def __init__(self, citations=None):
         super().__init__(convert_charrefs=False)
         self.parts = []
         self.open_tags = []
+        self.citations = citations if isinstance(citations, dict) else {}
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
@@ -71,7 +72,26 @@ class _AnswerMarkdownHtml(HTMLParser):
             self.parts.append(f"</{tag}>")
 
     def handle_data(self, data):
-        self.parts.append(html.escape(data, quote=False))
+        position = 0
+        for match in _re.finditer(r"\[(\d+)\]", data):
+            self.parts.append(html.escape(data[position:match.start()], quote=False))
+            citation_id = match.group(1)
+            source = self.citations.get(citation_id)
+            is_external = isinstance(source, dict) and source.get("is_external") is True
+            url = _safe_url(
+                source.get("url") if isinstance(source, dict) else "",
+                external_only=is_external,
+            )
+            if url:
+                attrs = ' target="_blank" rel="noopener noreferrer"' if is_external else ""
+                self.parts.append(
+                    f'<a class="answer-citation" href="{html.escape(url, quote=True)}"'
+                    f'{attrs}>[{citation_id}]</a>'
+                )
+            else:
+                self.parts.append(html.escape(match.group(0), quote=False))
+            position = match.end()
+        self.parts.append(html.escape(data[position:], quote=False))
 
     def handle_entityref(self, name):
         self.parts.append(f"&{name};")
@@ -80,7 +100,7 @@ class _AnswerMarkdownHtml(HTMLParser):
         self.parts.append(f"&#{name};")
 
 
-def _render_answer_markdown(text):
+def _render_answer_markdown(text, citations=None):
     """Render model prose while stripping model-authored links, images, and HTML."""
     source = html.escape(text if isinstance(text, str) else "", quote=False)
     rendered = (
@@ -88,14 +108,39 @@ def _render_answer_markdown(text):
         if "_md_lib" in globals()
         else source.replace("\n", "<br>")
     )
-    parser = _AnswerMarkdownHtml()
+    parser = _AnswerMarkdownHtml(citations)
     parser.feed(rendered)
     parser.close()
     return Markup("".join(parser.parts))
 
 
+_ENCODED_PATH_BOUNDARY_RE = _re.compile(
+    r"%(?:2f|5c|0[0-9a-f]|1[0-9a-f]|7f)", _re.IGNORECASE
+)
+
+
+def _safe_internal_path(path):
+    current = path
+    for _ in range(6):
+        if (
+            "\\" in current
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in current)
+            or _ENCODED_PATH_BOUNDARY_RE.search(current)
+            or any(segment in {".", ".."} for segment in current.split("/"))
+        ):
+            return False
+        try:
+            decoded = unquote(current, errors="strict")
+        except (UnicodeDecodeError, UnicodeError, ValueError):
+            return False
+        if decoded == current:
+            return True
+        current = decoded
+    return False
+
+
 def _safe_url(value, *, external_only=False):
-    """Return only normal web URLs or safe in-site absolute paths."""
+    """Return an HTTP(S) external URL or a same-site absolute path, never both."""
     if not isinstance(value, str):
         return ""
     value = value.strip()
@@ -105,11 +150,17 @@ def _safe_url(value, *, external_only=False):
         parsed = urlsplit(value)
     except (TypeError, ValueError, UnicodeError):
         return ""
-    if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
-        return value
-    if external_only or parsed.scheme or parsed.netloc:
+    if external_only:
+        return value if (
+            parsed.scheme.lower() in {"http", "https"} and parsed.netloc
+        ) else ""
+    if parsed.scheme or parsed.netloc:
         return ""
-    return value if value.startswith("/") and not value.startswith("//") else ""
+    return value if (
+        value.startswith("/")
+        and not value.startswith("//")
+        and _safe_internal_path(parsed.path)
+    ) else ""
 
 def _strip_markdown(text):
     """剥除 Markdown 符号，返回纯文本（用于摘要预览）"""
@@ -845,7 +896,9 @@ def search():
                     "is_external": is_external,
                 }
             if answer_citation_ids and len(answer_citation_ids) == len(requested_ids):
-                answer = candidate_answer
+                answer = today_signal.validated_answer_text(
+                    candidate_answer, answer_citation_ids
+                )
         except Exception as e:
             print(f"[WARN] AI 回答生成失败: {e}")
         if answer:
