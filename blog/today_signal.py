@@ -3326,7 +3326,10 @@ _ANSWER_CLAUSE_WRAPPERS = {
     "`": "`",
     "“": "”",
     "‘": "’",
+    "(": ")",
+    "[": "]",
 }
+_ANSWER_FLOOR_TERMINAL_PUNCTUATION = ",.;!，。！？；：、)]}’”》】"
 _ANSWER_CITATION_RE = re.compile(r"\[(\d+)\]")
 
 
@@ -3351,7 +3354,7 @@ def _is_ascii_tag_name_char(char):
     return char.isascii() and (char.isalnum() or char in ":-")
 
 
-def _has_complete_html_tag(value):
+def _has_complete_html_tag(value, allow_simple_multiline=False):
     """Recognise complete HTML tag grammar without scanning past a nested angle."""
     cursor = 0
     while cursor < len(value):
@@ -3373,7 +3376,7 @@ def _has_complete_html_tag(value):
         while cursor < len(value) and _is_ascii_tag_name_char(value[cursor]):
             cursor += 1
         name_end = cursor
-        while cursor < len(value) and value[cursor] not in "<>\n\r":
+        while cursor < len(value) and value[cursor] not in "<>":
             cursor += 1
         if cursor >= len(value) or value[cursor] != ">":
             if cursor < len(value) and value[cursor] == "<":
@@ -3382,6 +3385,11 @@ def _has_complete_html_tag(value):
 
         tail = value[name_end:cursor]
         stripped_tail = tail.strip()
+        if "\n" in tail or "\r" in tail:
+            if allow_simple_multiline:
+                cursor += 1
+                continue
+            return True
         if closing and not stripped_tail:
             return True
         if not stripped_tail or stripped_tail.endswith("/"):
@@ -3442,7 +3450,7 @@ def _skip_spaces(value, cursor):
     return cursor
 
 
-def _parse_comparison_operand(value, cursor):
+def _parse_comparison_operand(value, cursor, simple_identifier=False):
     cursor = _skip_spaces(value, cursor)
     if cursor < len(value) and value[cursor] in "+-":
         cursor = _skip_spaces(value, cursor + 1)
@@ -3462,9 +3470,12 @@ def _parse_comparison_operand(value, cursor):
                 cursor += 1
         return cursor
     if value[cursor].isalnum() or value[cursor] == "_":
+        start = cursor
         cursor += 1
         while cursor < len(value) and (value[cursor].isalnum() or value[cursor] == "_"):
             cursor += 1
+        if simple_identifier and cursor - start != 1:
+            return None
         return cursor
     return None
 
@@ -3496,7 +3507,42 @@ def _parse_comparison_connector(value, cursor):
     return None
 
 
-def _is_complete_comparison_clause(clause, allow_leading_connector=False):
+def _parse_comparison_sequence(value, cursor, simple_identifier=False):
+    cursor = _parse_comparison_operand(
+        value,
+        cursor,
+        simple_identifier=simple_identifier,
+    )
+    if cursor is None:
+        return None
+    cursor = _parse_comparison_operator(value, cursor)
+    if cursor is None:
+        return None
+    cursor = _parse_comparison_operand(
+        value,
+        cursor,
+        simple_identifier=simple_identifier,
+    )
+    if cursor is None:
+        return None
+    while True:
+        operator_end = _parse_comparison_operator(value, cursor)
+        if operator_end is None:
+            return cursor
+        cursor = _parse_comparison_operand(
+            value,
+            operator_end,
+            simple_identifier=simple_identifier,
+        )
+        if cursor is None:
+            return None
+
+
+def _is_complete_comparison_clause(
+    clause,
+    allow_leading_connector=False,
+    simple_identifier=False,
+):
     clause = _strip_clause_wrappers(clause)
     if not clause:
         return False
@@ -3505,13 +3551,11 @@ def _is_complete_comparison_clause(clause, allow_leading_connector=False):
         connector_end = _parse_comparison_connector(clause, cursor)
         if connector_end is not None:
             cursor = connector_end
-    cursor = _parse_comparison_operand(clause, cursor)
-    if cursor is None:
-        return False
-    cursor = _parse_comparison_operator(clause, cursor)
-    if cursor is None:
-        return False
-    cursor = _parse_comparison_operand(clause, cursor)
+    cursor = _parse_comparison_sequence(
+        clause,
+        cursor,
+        simple_identifier=simple_identifier,
+    )
     if cursor is None:
         return False
     while True:
@@ -3521,21 +3565,40 @@ def _is_complete_comparison_clause(clause, allow_leading_connector=False):
         cursor = _parse_comparison_connector(clause, cursor)
         if cursor is None:
             return False
-        cursor = _parse_comparison_operand(clause, cursor)
+        cursor = _parse_comparison_sequence(
+            clause,
+            cursor,
+            simple_identifier=simple_identifier,
+        )
         if cursor is None:
             return False
-        cursor = _parse_comparison_operator(clause, cursor)
-        if cursor is None:
-            return False
-        cursor = _parse_comparison_operand(clause, cursor)
-        if cursor is None:
-            return False
+
+
+def _is_simple_multiline_comparison(value):
+    if "\n" not in value and "\r" not in value:
+        return False
+    comparison_count = 0
+    for line in value.splitlines():
+        for raw_clause in _iter_answer_clauses(line):
+            if "<" not in raw_clause and ">" not in raw_clause:
+                continue
+            if not _is_complete_comparison_clause(
+                raw_clause,
+                simple_identifier=True,
+            ):
+                return False
+            comparison_count += 1
+    return comparison_count >= 2
 
 
 def _has_unsafe_angle_syntax(value):
     if "<" not in value and ">" not in value:
         return False
-    if _has_complete_html_tag(value):
+    simple_multiline = _is_simple_multiline_comparison(value)
+    if _has_complete_html_tag(
+        value,
+        allow_simple_multiline=simple_multiline,
+    ):
         return True
     previous_was_comparison = False
     for raw_clause in _iter_answer_clauses(value):
@@ -3606,14 +3669,15 @@ def _floor_tail_is_terminal(value, cursor):
     cursor = _skip_spaces(value, cursor)
     if cursor >= len(value) or _ANSWER_CITATION_RE.match(value, cursor):
         return True
-    if (
-        value[cursor] == "."
-        and cursor + 1 < len(value)
-        and value[cursor + 1].isascii()
-        and value[cursor + 1].isdigit()
-    ):
+    if value[cursor] not in _ANSWER_FLOOR_TERMINAL_PUNCTUATION:
         return False
-    return value[cursor] in ",.;!，。！？；：、)]}’”》】"
+    after = cursor + 1
+    return bool(
+        after >= len(value)
+        or value[after].isspace()
+        or _ANSWER_CITATION_RE.match(value, after)
+        or value[after] in _ANSWER_FLOOR_TERMINAL_PUNCTUATION
+    )
 
 
 def _is_floor_division(value, slash_start, slash_end):

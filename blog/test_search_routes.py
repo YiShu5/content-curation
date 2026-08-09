@@ -164,10 +164,23 @@ def test_floor_division_exception_rejects_url_suffixes():
         "10//2\\private",
         "10//2=evil.example/private",
         "10//2+127.0.0.1/private",
+        "10//2-127.example/private",
+        "10//2+127.example/private",
     ):
         assert _generated_bundle(f"去看 {authored_url}。[1]") == {
             "answer": "", "citation_ids": [], "citations": {},
         }
+
+
+def test_floor_division_keeps_normal_arithmetic_and_decimals():
+    for answer in (
+        "10//2-1。[1]",
+        "10//2+1.5。[1]",
+        "10//2=5.0。[1]",
+    ):
+        bundle = _generated_bundle(answer)
+        assert bundle["answer"] == answer
+        assert bundle["citation_ids"] == ["1"]
 
 
 def test_encoded_and_incomplete_model_html_invalidates_answer():
@@ -214,6 +227,13 @@ def test_embedded_complete_html_tags_invalidate_answer():
         "text<a/>x",
         "text<custom-element>x",
     ):
+        assert _generated_bundle(f"{authored_html} [1]") == {
+            "answer": "", "citation_ids": [], "citations": {},
+        }
+
+
+def test_multiline_complete_html_tags_invalidate_answer():
+    for authored_html in ("text<script\nx>y", "text<a\nx>y"):
         assert _generated_bundle(f"{authored_html} [1]") == {
             "answer": "", "citation_ids": [], "citations": {},
         }
@@ -275,6 +295,20 @@ def test_complete_comparison_clauses_with_unary_and_wrappers_remain_allowed():
         "`x<y` [1]",
         "x<y and z>0。[1]",
         "x<y\nz>0。[1]",
+    )
+    for answer in answers:
+        bundle = _generated_bundle(answer)
+        assert bundle["answer"] == answer
+        assert bundle["citation_ids"] == ["1"]
+
+
+def test_chained_comparisons_and_structural_wrappers_remain_allowed():
+    answers = (
+        "x<y<z。[1]",
+        "1<=2<3。[1]",
+        "(x<y) [1]",
+        "[x<y] [1]",
+        "x<y<z and 1<=2<3。[1]",
     )
     for answer in answers:
         bundle = _generated_bundle(answer)
