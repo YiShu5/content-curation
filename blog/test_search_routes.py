@@ -105,6 +105,26 @@ def test_model_authored_non_http_and_opaque_urls_invalidate_answer():
         }
 
 
+def test_generic_ascii_schemes_and_encoded_variants_fail_closed():
+    hostile_answers = (
+        "ssh:2130706433 [1]",
+        "custom:payload [1]",
+        "SSH:PAYLOAD [1]",
+        "s%73h:2130706433 [1]",
+        "custom%3Apayload [1]",
+        "ssh&#58;2130706433 [1]",
+        "custom&#x3a;payload [1]",
+        "custom%253Apayload [1]",
+        ("a" * 33) + ":opaque [1]",
+        ("A" * 64) + ":opaque [1]",
+    )
+    for answer in hostile_answers:
+        assert today_signal.validated_answer_text(answer, ["1"]) == ""
+
+    for answer in ("Seedance 2.5 已发布。[1]", "GPT-5.6 值得关注。[1]"):
+        assert today_signal.validated_answer_text(answer, ["1"]) == answer
+
+
 def test_model_authored_bare_domain_invalidates_answer():
     assert _generated_bundle("去看 attacker.example/path。[1]") == {
         "answer": "", "citation_ids": [], "citations": {},
@@ -129,252 +149,76 @@ def test_model_authored_protocol_relative_and_local_urls_invalidate_answer():
         }
 
 
-def test_unicode_percent_encoded_and_ipv6_network_paths_invalidate_answer():
-    for authored_url in (
-        "//例子.测试/private",
-        "//%31%32%37%2e0%2e0%2e1/private",
-        "//[::1]/private",
-        "//localhost:5055/private",
-    ):
-        assert _generated_bundle(f"去看 {authored_url}。[1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_network_path_syntax_rejects_unusual_authorities_and_slash_runs():
-    for authored_url in (
-        "//2130706433/private",
-        "//127.1/private",
-        "//0177.0.0.1/private",
-        "///evil.example/private",
-        "url=//evil.example/path",
-        "见//evil.example/path",
-        "word,//evil.example/path",
-    ):
-        assert _generated_bundle(f"去看 {authored_url}。[1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_floor_division_exception_rejects_url_suffixes():
-    for authored_url in (
-        "10//2130706433:80/private",
-        "10//2?next=evil.example",
-        "10//2#fragment",
-        "10//2\\private",
-        "10//2=evil.example/private",
-        "10//2+127.0.0.1/private",
-        "10//2-127.example/private",
-        "10//2+127.example/private",
-    ):
-        assert _generated_bundle(f"去看 {authored_url}。[1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_floor_division_keeps_normal_arithmetic_and_decimals():
-    for answer in (
-        "10//2-1。[1]",
-        "10//2+1.5。[1]",
-        "10//2=5.0。[1]",
-    ):
-        bundle = _generated_bundle(answer)
-        assert bundle["answer"] == answer
-        assert bundle["citation_ids"] == ["1"]
-
-
-def test_floor_punctuation_run_requires_a_real_boundary():
-    for answer in (
-        "10//2=5!!evil.example/private。[1]",
-        "10//2=5.,evil.example/private。[1]",
-        "10//2=5)]evil.example/private。[1]",
-    ):
-        assert _generated_bundle(answer) == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_floor_chinese_punctuation_can_start_chinese_prose():
-    for answer in (
-        "10//2=5，因此结果成立。[1]",
-        "10//2=5。结果成立。[1]",
-        "10//2=5!! 结果成立。[1]",
-    ):
-        bundle = _generated_bundle(answer)
-        assert bundle["answer"] == answer
-        assert bundle["citation_ids"] == ["1"]
-
-
-def test_floor_chinese_punctuation_cannot_hide_idna_authority():
-    for answer in (
-        "10//2130706433。例子.测试/private。[1]",
-        "10//2130706433。例子。测试/private。[1]",
-        "10//2130706433。例子．测试/private。[1]",
-        "10//2130706433。例子｡测试/private。[1]",
-    ):
-        assert today_signal.validated_answer_text(answer, ["1"]) == ""
-
-    normal_prose = "10//2=5。结果成立。[1]"
-    assert today_signal.validated_answer_text(
-        normal_prose,
-        ["1"],
-    ) == normal_prose
-
-
-def test_encoded_and_incomplete_model_html_invalidates_answer():
-    for authored_html in (
-        "&lt;img src=x&gt;",
-        "&#60;script&#62;bad&#60;/script&#62;",
-        "&#x3c;img src=x&#x3e;",
-        "&amp;lt;img src=x&amp;gt;",
-        "<img src=x",
-    ):
-        assert _generated_bundle(f"{authored_html} 判断。[1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_unknown_svg_mathml_and_deeply_encoded_html_invalidate_answer():
-    deeply_encoded = "<svg onload=bad>"
-    for _ in range(8):
-        deeply_encoded = html_lib.escape(deeply_encoded)
-    for authored_html in (
-        "<svg onload=bad>",
-        "<math><mi>x</mi></math>",
-        "<a>",
-        "<unknown data-x=1>",
-        "<svg onload=bad",
-        "text<svg onload=bad",
-        "text<a hidden",
-        "text<a 隐藏",
-        "text<a @click=bad",
-        "&lt;svg onload=bad&gt;",
-        deeply_encoded,
-    ):
-        assert _generated_bundle(f"{authored_html} 判断。[1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_embedded_complete_html_tags_invalidate_answer():
-    for authored_html in (
-        "text<script>x",
-        "text<img>x",
-        "text<a>x",
-        "text</a>x",
-        "text<a/>x",
-        "text<custom-element>x",
-    ):
-        assert _generated_bundle(f"{authored_html} [1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_multiline_complete_html_tags_invalidate_answer():
-    for authored_html in ("text<script\nx>y", "text<a\nx>y"):
-        assert _generated_bundle(f"{authored_html} [1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_standard_single_character_tags_never_use_multiline_comparison_exception():
-    for tag_name in ("a", "b", "i", "p", "q", "s", "u"):
-        assert _generated_bundle(f"x<{tag_name}\nb>c [1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
-
-
-def test_standard_single_character_tags_with_boolean_attributes_fail_closed():
-    hostile_answers = [
-        f"x<{tag_name.upper()} AND b>c [1]"
-        for tag_name in ("a", "b", "i", "p", "q", "s", "u")
-    ]
-    hostile_answers.extend(("x<a AnD b>c [1]", "x<a or q>c [1]"))
+def test_decoded_angle_and_slash_delimiters_fail_closed():
+    hostile_answers = (
+        "x<y [1]",
+        "x>y [1]",
+        "10//2=5。[1]",
+        "A/B 测试。[1]",
+        "path\\name 测试。[1]",
+        "x&lt;y [1]",
+        "x%3Cy [1]",
+        "x%253Ey [1]",
+        "path%2Fprivate [1]",
+        "path%255Cprivate [1]",
+        "%26lt%3Bscript%26gt%3B [1]",
+    )
     for answer in hostile_answers:
         assert today_signal.validated_answer_text(answer, ["1"]) == ""
 
-    normal_comparison = "x<y AND b>c [1]"
-    assert today_signal.validated_answer_text(
-        normal_comparison,
-        ["1"],
-    ) == normal_comparison
 
-
-def test_incomplete_comparison_clauses_invalidate_answer():
-    for authored_html in (
-        "text<a and @click=bad",
-        "text<a and",
-        "text<a 隐藏",
+def test_html_and_excessive_decoding_still_fail_closed():
+    deeply_encoded = "<svg onload=bad>"
+    for _ in range(8):
+        deeply_encoded = html_lib.escape(deeply_encoded)
+    for answer in (
+        "<script>bad()</script> [1]",
+        "&lt;img src=x&gt; [1]",
+        "&#60;svg&#62; [1]",
+        deeply_encoded + " [1]",
     ):
-        assert _generated_bundle(f"{authored_html} [1]") == {
-            "answer": "", "citation_ids": [], "citations": {},
-        }
+        assert today_signal.validated_answer_text(answer, ["1"]) == ""
 
 
-def test_normal_version_number_and_valid_marker_remain_allowed():
-    bundle = _generated_bundle("Seedance 2.5 已发布。[1]")
-    math_bundle = _generated_bundle("2 < 3，且 5 > 4。[1]")
-    integer_division_bundle = _generated_bundle("10//2=5。[1]")
-    spaced_division_bundle = _generated_bundle("10 // 2 = 5。[1]")
-    compact_variable_bundle = _generated_bundle("x<y，p<a。[1]")
-    compact_x_bundle = _generated_bundle("x<y [1]")
-    compact_p_bundle = _generated_bundle("p<a [1]")
-    chained_comparison_bundle = _generated_bundle("x<y，z>0。[1]")
-    chinese_connector_bundle = _generated_bundle("x<y 且 z>0。[1]")
-    english_connector_bundle = _generated_bundle("x<y and z>0。[1]")
-    tight_left_spaced_division_bundle = _generated_bundle("10 //2 = 5。[1]")
-    tight_right_spaced_division_bundle = _generated_bundle("10// 2 = 5。[1]")
-    unary_comparison_bundle = _generated_bundle("x<-1。[1]")
-    quoted_comparison_bundle = _generated_bundle('\"x<y\" [1]')
-    backtick_comparison_bundle = _generated_bundle("`x<y` [1]")
-    multiline_comparison_bundle = _generated_bundle("x<y\nz>0。[1]")
-
-    assert bundle["answer"] == "Seedance 2.5 已发布。[1]"
-    assert bundle["citation_ids"] == ["1"]
-    assert math_bundle["answer"] == "2 < 3，且 5 > 4。[1]"
-    assert integer_division_bundle["answer"] == "10//2=5。[1]"
-    assert spaced_division_bundle["answer"] == "10 // 2 = 5。[1]"
-    assert compact_variable_bundle["answer"] == "x<y，p<a。[1]"
-    assert compact_x_bundle["answer"] == "x<y [1]"
-    assert compact_p_bundle["answer"] == "p<a [1]"
-    assert chained_comparison_bundle["answer"] == "x<y，z>0。[1]"
-    assert chinese_connector_bundle["answer"] == "x<y 且 z>0。[1]"
-    assert english_connector_bundle["answer"] == "x<y and z>0。[1]"
-    assert tight_left_spaced_division_bundle["answer"] == "10 //2 = 5。[1]"
-    assert tight_right_spaced_division_bundle["answer"] == "10// 2 = 5。[1]"
-    assert unary_comparison_bundle["answer"] == "x<-1。[1]"
-    assert quoted_comparison_bundle["answer"] == '\"x<y\" [1]'
-    assert backtick_comparison_bundle["answer"] == "`x<y` [1]"
-    assert multiline_comparison_bundle["answer"] == "x<y\nz>0。[1]"
+def test_bare_ascii_and_idna_domains_fail_closed_without_slashes():
+    for answer in (
+        "网址：evil.example [1]",
+        "请看（evil.example）[1]",
+        "重点，evil.example。[1]",
+        "【evil.example】[1]",
+        "evil.example:8443 [1]",
+        "evil.example:99999 [1]",
+        "例子.测试 [1]",
+        "evil．example [1]",
+        "evil｡example [1]",
+        "2130706433:80 [1]",
+        "127.1:80 [1]",
+        "0177.0.0.1:80 [1]",
+        "0x7f000001:80 [1]",
+        "[::1]:80 [1]",
+    ):
+        assert today_signal.validated_answer_text(answer, ["1"]) == ""
 
 
-def test_complete_comparison_clauses_with_unary_and_wrappers_remain_allowed():
+def test_normal_prose_version_markdown_and_citations_remain_allowed():
     answers = (
-        "x<-1。[1]",
-        '\"x<y\" [1]',
-        "“x<y” [1]",
-        "`x<y` [1]",
-        "x<y and z>0。[1]",
-        "x<y\nz>0。[1]",
+        "Seedance 2.5 已发布。[1]",
+        "今天发布新模型。结果值得关注。[1]",
+        "例子。测试只是两个中文词。[1]",
+        "**结论**\n- 能力明显提升\n- 值得关注 [1]",
+        "版本从 2.5 升级到 3.0。[1]",
     )
     for answer in answers:
-        bundle = _generated_bundle(answer)
-        assert bundle["answer"] == answer
-        assert bundle["citation_ids"] == ["1"]
+        assert today_signal.validated_answer_text(answer, ["1"]) == answer
 
 
-def test_chained_comparisons_and_structural_wrappers_remain_allowed():
-    answers = (
-        "x<y<z。[1]",
-        "1<=2<3。[1]",
-        "(x<y) [1]",
-        "[x<y] [1]",
-        "x<y<z and 1<=2<3。[1]",
-    )
-    for answer in answers:
-        bundle = _generated_bundle(answer)
-        assert bundle["answer"] == answer
-        assert bundle["citation_ids"] == ["1"]
+def test_markdown_links_remain_fail_closed_without_literal_slashes():
+    for answer in (
+        "参考 [任意链接](opaque-reference) [1]",
+        "参考 [任意链接][ref]\n\n[ref]: opaque-reference [1]",
+        "参考 [任意链接][]\n\n[任意链接]: opaque-reference [1]",
+    ):
+        assert today_signal.validated_answer_text(answer, ["1"]) == ""
 
 
 def test_long_dotted_nonmatch_is_linear_bounded_and_overlong_answer_fails_closed():
@@ -456,6 +300,22 @@ def test_search_route_rejects_entity_encoded_model_html_and_falls_back():
 
     assert "AI 基于检索材料整理" not in html
     assert "AI 综合暂不可用，已显示普通搜索结果" in html
+
+
+def test_search_route_rejects_bare_model_domain_and_keeps_plain_results():
+    hostile_answer = "网址：evil.example [1]"
+    with patch.object(app_module, "load_archive_records", return_value=[RECORD]), patch.object(
+        embeddings, "search", return_value=[(RECORD, 0.91)]
+    ), patch.object(
+        today_signal, "answer_query_bundle",
+        return_value=_valid_bundle(hostile_answer), create=True,
+    ):
+        html = _client().get("/search?q=Agent怎么落地？").get_data(as_text=True)
+
+    assert "evil.example" not in html
+    assert 'href="https://evil.example"' not in html
+    assert "AI 综合暂不可用，已显示普通搜索结果" in html
+    assert RECORD["title"] in html
 
 
 def test_invalid_server_citation_url_falls_back_to_plain_results():

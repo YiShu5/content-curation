@@ -19,6 +19,7 @@ import re
 import subprocess
 import tempfile
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3307,429 +3308,45 @@ def _top_news(news, n):
 
 
 _ANSWER_MAX_CHARS = 12_000
-_ANSWER_ENTITY_DECODE_ROUNDS = 6
-_ANSWER_PERCENT_DECODE_ROUNDS = 3
-_ANSWER_SCHEME_URL_RE = re.compile(
-    r"(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]{1,31}://", re.IGNORECASE
-)
-_ANSWER_OPAQUE_URL_RE = re.compile(
-    r"(?<![\w.+-])(?:javascript|data|mailto|tel|file|blob|about):",
+_ANSWER_DECODE_ROUNDS = 6
+_ANSWER_SCHEME_RE = re.compile(
+    r"(?<![A-Za-z0-9_.+-])[A-Za-z][A-Za-z0-9+.-]*:",
     re.IGNORECASE,
 )
-_ANSWER_URL_LEFT_TRIM = "([{<'\"\u2018\u201c《【"
-_ANSWER_URL_RIGHT_TRIM = ".,;!)]}>'\"\u2019\u201d，。！？；、》】"
-_ANSWER_COMPARISON_CONNECTORS = ("并且", "and", "or", "且", "或")
-_ANSWER_CLAUSE_BOUNDARIES = ",.;!?，。！？；、\n\r"
-_ANSWER_CLAUSE_WRAPPERS = {
-    '"': '"',
-    "'": "'",
-    "`": "`",
-    "“": "”",
-    "‘": "’",
-    "(": ")",
-    "[": "]",
-}
-# Complete one-code-point HTML element names in the WHATWG element index.
-_ANSWER_STANDARD_ONE_CHAR_TAGS = frozenset({"a", "b", "i", "p", "q", "s", "u"})
-_ANSWER_FLOOR_CHINESE_BOUNDARIES = frozenset("，。！？；：、")
-_ANSWER_FLOOR_STRICT_TERMINATORS = frozenset(",.;!)]}'\"`’”》】")
-_ANSWER_FLOOR_TERMINATORS = (
-    _ANSWER_FLOOR_CHINESE_BOUNDARIES | _ANSWER_FLOOR_STRICT_TERMINATORS
+_ANSWER_NUMERIC_HOST_RE = re.compile(
+    r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
+    r"(?:\.(?:0[xX][0-9A-Fa-f]+|[0-9]+)){0,3}\Z"
 )
+_ANSWER_BRACKETED_IP_RE = re.compile(r"\[([0-9A-Fa-f:.]+)\](?::[0-9]+)?")
+_ANSWER_MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]\n]+\]\([^\)\n]+\)")
+_ANSWER_MARKDOWN_REFERENCE_RE = re.compile(r"!?\[[^\]\n]+\]\[[^\]\n]*\]")
+_ANSWER_MARKDOWN_DEFINITION_RE = re.compile(r"(?m)^[ \t]{0,3}\[[^\]\n]+\]:")
+_ANSWER_IDNA_DOT_TRANSLATION = str.maketrans({"．": ".", "｡": "."})
 _ANSWER_CITATION_RE = re.compile(r"\[(\d+)\]")
 
 
 def _answer_variants(answer):
-    """Bound entity decoding; None means an intentionally fail-closed input."""
+    """Bound entity + percent decoding; None deliberately fails closed."""
     if len(answer) > _ANSWER_MAX_CHARS:
         return None
     variants = [answer]
     current = answer
-    for _ in range(_ANSWER_ENTITY_DECODE_ROUNDS):
-        decoded = html_lib.unescape(current)
+    for _ in range(_ANSWER_DECODE_ROUNDS):
+        try:
+            decoded = unquote(html_lib.unescape(current), errors="strict")
+        except (UnicodeDecodeError, UnicodeError, ValueError):
+            return None
         if decoded == current:
             return variants
         if len(decoded) > _ANSWER_MAX_CHARS:
             return None
         variants.append(decoded)
         current = decoded
-    return variants if html_lib.unescape(current) == current else None
-
-
-def _is_ascii_tag_name_char(char):
-    return char.isascii() and (char.isalnum() or char in ":-")
-
-
-def _has_complete_html_tag(value, allow_simple_multiline=False):
-    """Recognise complete HTML tag grammar without scanning past a nested angle."""
-    cursor = 0
-    while cursor < len(value):
-        if value[cursor] != "<":
-            cursor += 1
-            continue
-        tag_start = cursor
-        cursor += 1
-        closing = cursor < len(value) and value[cursor] == "/"
-        if closing:
-            cursor += 1
-        if not (
-            cursor < len(value)
-            and value[cursor].isascii()
-            and value[cursor].isalpha()
-        ):
-            cursor = tag_start + 1
-            continue
-        name_start = cursor
-        while cursor < len(value) and _is_ascii_tag_name_char(value[cursor]):
-            cursor += 1
-        name_end = cursor
-        tag_name = value[name_start:name_end].casefold()
-        while cursor < len(value) and value[cursor] not in "<>":
-            cursor += 1
-        if cursor >= len(value) or value[cursor] != ">":
-            if cursor < len(value) and value[cursor] == "<":
-                continue
-            return False
-
-        tail = value[name_end:cursor]
-        stripped_tail = tail.strip()
-        if tag_name in _ANSWER_STANDARD_ONE_CHAR_TAGS:
-            return True
-        if "\n" in tail or "\r" in tail:
-            if (
-                allow_simple_multiline
-                and tag_name not in _ANSWER_STANDARD_ONE_CHAR_TAGS
-            ):
-                cursor += 1
-                continue
-            return True
-        if closing and not stripped_tail:
-            return True
-        if not stripped_tail or stripped_tail.endswith("/"):
-            return True
-        if tail[:1].isspace():
-            if any(char in tail for char in "=\"'`"):
-                return True
-            left = value[tag_start - 1] if tag_start else ""
-            if not left or not (left.isalnum() or left == "_"):
-                return True
-        cursor += 1
-    return False
-
-
-def _iter_answer_clauses(value):
-    """Yield bounded local clauses separated by prose punctuation or citations."""
-    start = 0
-    cursor = 0
-    while cursor < len(value):
-        citation = _ANSWER_CITATION_RE.match(value, cursor)
-        if citation:
-            yield value[start:cursor]
-            cursor = citation.end()
-            start = cursor
-            continue
-        char = value[cursor]
-        is_decimal_point = (
-            char == "."
-            and cursor > 0
-            and cursor + 1 < len(value)
-            and value[cursor - 1].isascii()
-            and value[cursor - 1].isdigit()
-            and value[cursor + 1].isascii()
-            and value[cursor + 1].isdigit()
-        )
-        if char in _ANSWER_CLAUSE_BOUNDARIES and not is_decimal_point:
-            yield value[start:cursor]
-            cursor += 1
-            start = cursor
-            continue
-        cursor += 1
-    yield value[start:]
-
-
-def _strip_clause_wrappers(clause):
-    clause = clause.strip()
-    while len(clause) >= 2:
-        closing = _ANSWER_CLAUSE_WRAPPERS.get(clause[0])
-        if closing != clause[-1]:
-            break
-        clause = clause[1:-1].strip()
-    return clause
-
-
-def _skip_spaces(value, cursor):
-    while cursor < len(value) and value[cursor].isspace():
-        cursor += 1
-    return cursor
-
-
-def _parse_comparison_operand(value, cursor, simple_identifier=False):
-    cursor = _skip_spaces(value, cursor)
-    if cursor < len(value) and value[cursor] in "+-":
-        cursor = _skip_spaces(value, cursor + 1)
-    if cursor >= len(value):
-        return None
-    if value[cursor].isascii() and value[cursor].isdigit():
-        while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
-            cursor += 1
-        if (
-            cursor + 1 < len(value)
-            and value[cursor] == "."
-            and value[cursor + 1].isascii()
-            and value[cursor + 1].isdigit()
-        ):
-            cursor += 1
-            while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
-                cursor += 1
-        return cursor
-    if value[cursor].isalnum() or value[cursor] == "_":
-        start = cursor
-        cursor += 1
-        while cursor < len(value) and (value[cursor].isalnum() or value[cursor] == "_"):
-            cursor += 1
-        if simple_identifier and cursor - start != 1:
-            return None
-        return cursor
-    return None
-
-
-def _parse_comparison_operator(value, cursor):
-    cursor = _skip_spaces(value, cursor)
-    if cursor >= len(value) or value[cursor] not in "<>":
-        return None
-    cursor += 1
-    if cursor < len(value) and value[cursor] == "=":
-        cursor += 1
-    return cursor
-
-
-def _parse_comparison_connector(value, cursor):
-    cursor = _skip_spaces(value, cursor)
-    for connector in _ANSWER_COMPARISON_CONNECTORS:
-        end = cursor + len(connector)
-        if value[cursor:end].casefold() != connector:
-            continue
-        if (
-            connector in {"and", "or"}
-            and end < len(value)
-            and value[end].isascii()
-            and value[end].isalpha()
-        ):
-            continue
-        return end
-    return None
-
-
-def _parse_comparison_sequence(value, cursor, simple_identifier=False):
-    cursor = _parse_comparison_operand(
-        value,
-        cursor,
-        simple_identifier=simple_identifier,
-    )
-    if cursor is None:
-        return None
-    cursor = _parse_comparison_operator(value, cursor)
-    if cursor is None:
-        return None
-    cursor = _parse_comparison_operand(
-        value,
-        cursor,
-        simple_identifier=simple_identifier,
-    )
-    if cursor is None:
-        return None
-    while True:
-        operator_end = _parse_comparison_operator(value, cursor)
-        if operator_end is None:
-            return cursor
-        cursor = _parse_comparison_operand(
-            value,
-            operator_end,
-            simple_identifier=simple_identifier,
-        )
-        if cursor is None:
-            return None
-
-
-def _is_complete_comparison_clause(
-    clause,
-    allow_leading_connector=False,
-    simple_identifier=False,
-):
-    clause = _strip_clause_wrappers(clause)
-    if not clause:
-        return False
-    cursor = 0
-    if allow_leading_connector:
-        connector_end = _parse_comparison_connector(clause, cursor)
-        if connector_end is not None:
-            cursor = connector_end
-    cursor = _parse_comparison_sequence(
-        clause,
-        cursor,
-        simple_identifier=simple_identifier,
-    )
-    if cursor is None:
-        return False
-    while True:
-        cursor = _skip_spaces(clause, cursor)
-        if cursor == len(clause):
-            return True
-        cursor = _parse_comparison_connector(clause, cursor)
-        if cursor is None:
-            return False
-        cursor = _parse_comparison_sequence(
-            clause,
-            cursor,
-            simple_identifier=simple_identifier,
-        )
-        if cursor is None:
-            return False
-
-
-def _is_simple_multiline_comparison(value):
-    if "\n" not in value and "\r" not in value:
-        return False
-    comparison_count = 0
-    for line in value.splitlines():
-        for raw_clause in _iter_answer_clauses(line):
-            if "<" not in raw_clause and ">" not in raw_clause:
-                continue
-            if not _is_complete_comparison_clause(
-                raw_clause,
-                simple_identifier=True,
-            ):
-                return False
-            comparison_count += 1
-    return comparison_count >= 2
-
-
-def _has_unsafe_angle_syntax(value):
-    if "<" not in value and ">" not in value:
-        return False
-    simple_multiline = _is_simple_multiline_comparison(value)
-    if _has_complete_html_tag(
-        value,
-        allow_simple_multiline=simple_multiline,
-    ):
-        return True
-    previous_was_comparison = False
-    for raw_clause in _iter_answer_clauses(value):
-        if "<" not in raw_clause and ">" not in raw_clause:
-            if raw_clause.strip():
-                previous_was_comparison = False
-            continue
-        if not _is_complete_comparison_clause(
-            raw_clause,
-            allow_leading_connector=previous_was_comparison,
-        ):
-            return True
-        previous_was_comparison = True
-    return False
-
-
-def _decimal_left(value, slash_index):
-    cursor = slash_index - 1
-    while cursor >= 0 and value[cursor].isspace():
-        cursor -= 1
-    end = cursor + 1
-    while cursor >= 0 and value[cursor].isascii() and value[cursor].isdigit():
-        cursor -= 1
-    start = cursor + 1
-    if start == end:
-        return None
-    if cursor >= 0 and (value[cursor].isalnum() or value[cursor] in "._"):
-        return None
-    return start, end
-
-
-def _decimal_right(value, slash_end):
-    cursor = slash_end
-    while cursor < len(value) and value[cursor].isspace():
-        cursor += 1
-    start = cursor
-    while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
-        cursor += 1
-    if start == cursor:
-        return None
-    if cursor < len(value) and (value[cursor].isalnum() or value[cursor] in "._"):
-        return None
-    return start, cursor
-
-
-def _parse_floor_numeric(value, cursor):
-    cursor = _skip_spaces(value, cursor)
-    if cursor < len(value) and value[cursor] in "+-":
-        cursor = _skip_spaces(value, cursor + 1)
-    start = cursor
-    while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
-        cursor += 1
-    if cursor == start:
-        return None
-    if (
-        cursor + 1 < len(value)
-        and value[cursor] == "."
-        and value[cursor + 1].isascii()
-        and value[cursor + 1].isdigit()
-    ):
-        cursor += 1
-        while cursor < len(value) and value[cursor].isascii() and value[cursor].isdigit():
-            cursor += 1
-    return cursor
-
-
-def _floor_tail_is_terminal(value, cursor):
-    cursor = _skip_spaces(value, cursor)
-    if cursor >= len(value) or _ANSWER_CITATION_RE.match(value, cursor):
-        return True
-    if value[cursor] not in _ANSWER_FLOOR_TERMINATORS:
-        return False
-    saw_chinese_boundary = False
-    while cursor < len(value) and value[cursor] in _ANSWER_FLOOR_TERMINATORS:
-        if value[cursor] in _ANSWER_FLOOR_CHINESE_BOUNDARIES:
-            saw_chinese_boundary = True
-        cursor += 1
-    if (
-        cursor >= len(value)
-        or value[cursor].isspace()
-        or _ANSWER_CITATION_RE.match(value, cursor)
-    ):
-        return True
-    return saw_chinese_boundary and not value[cursor].isascii()
-
-
-def _is_floor_division(value, slash_start, slash_end):
-    if slash_end - slash_start != 2 or not _decimal_left(value, slash_start):
-        return False
-    right = _decimal_right(value, slash_end)
-    if not right:
-        return False
-    cursor = _skip_spaces(value, right[1])
-    if cursor >= len(value):
-        return True
-    if value[cursor] == "=" or value[cursor] in "+-*%":
-        expression_end = _parse_floor_numeric(value, cursor + 1)
-        return bool(
-            expression_end is not None
-            and _floor_tail_is_terminal(value, expression_end)
-        )
-    return _floor_tail_is_terminal(value, cursor)
-
-
-def _bounded_percent_decode(value):
-    current = value
-    for _ in range(_ANSWER_PERCENT_DECODE_ROUNDS):
-        try:
-            decoded = unquote(current, errors="strict")
-        except (UnicodeDecodeError, UnicodeError, ValueError):
-            return None
-        if decoded == current:
-            return current
-        current = decoded
     try:
-        return current if unquote(current, errors="strict") == current else None
+        decoded = unquote(html_lib.unescape(current), errors="strict")
     except (UnicodeDecodeError, UnicodeError, ValueError):
         return None
+    return variants if decoded == current else None
 
 
 def _ascii_dns_host(host):
@@ -3764,75 +3381,55 @@ def _ascii_dns_host(host):
     return any(char.isalpha() for char in labels[-1])
 
 
-def _is_url_authority(token):
-    decoded = _bounded_percent_decode(token)
-    if decoded is None:
-        return "%" in token
-    decoded = decoded.strip(_ANSWER_URL_RIGHT_TRIM)
-    authority = re.split(r"[/#?]", decoded, maxsplit=1)[0]
-    if (
-        not authority
-        or "\\" in authority
-        or any(ord(char) < 32 for char in authority)
-    ):
-        return False
-    try:
-        parsed = urlsplit("//" + authority)
-        host = parsed.hostname
-        parsed.port
-    except (TypeError, ValueError, UnicodeError):
-        return False
-    return _ascii_dns_host(host)
+def _is_bare_domain_char(char):
+    return char in ".-．｡" or unicodedata.category(char)[0] in {"L", "M", "N"}
 
 
-def _answer_tokens(value):
-    start = 0
-    for index, char in enumerate(value):
-        if char.isspace():
-            if start < index:
-                yield value[start:index]
-            start = index + 1
-    if start < len(value):
-        yield value[start:]
-
-
-def _has_network_path_url(value):
-    start = 0
-    while True:
-        position = value.find("//", start)
-        if position < 0:
-            return False
-        cursor = position + 2
-        while cursor < len(value) and value[cursor] == "/":
+def _iter_bare_domain_candidates(value):
+    cursor = 0
+    while cursor < len(value):
+        while cursor < len(value) and not _is_bare_domain_char(value[cursor]):
             cursor += 1
-        if cursor - position >= 3:
-            return True
-        authority_end = cursor
-        while authority_end < len(value) and not value[authority_end].isspace():
-            authority_end += 1
-        if _is_url_authority(value[cursor:authority_end]):
-            return True
-        if _is_floor_division(value, position, cursor):
-            start = cursor
-            continue
-        while cursor < len(value) and value[cursor].isspace():
-            cursor += 1
-        if cursor < len(value):
-            return True
         start = cursor
+        while cursor < len(value) and _is_bare_domain_char(value[cursor]):
+            cursor += 1
+        end = cursor
+        if cursor < len(value) and value[cursor] == ":":
+            port_end = cursor + 1
+            while (
+                port_end < len(value)
+                and value[port_end].isascii()
+                and value[port_end].isdigit()
+            ):
+                port_end += 1
+            if port_end > cursor + 1:
+                cursor = port_end
+                end = port_end
+        if start < end:
+            yield value[start:end]
 
 
-def _has_bare_url_token(value):
-    for raw_token in _answer_tokens(value):
-        token = raw_token.strip(_ANSWER_URL_LEFT_TRIM + _ANSWER_URL_RIGHT_TRIM)
-        if not token or token.startswith("//"):
-            continue
-        if token.startswith("/"):
-            if len(token) > 1 and not token[1].isspace():
-                return True
-            continue
-        if _is_url_authority(token):
+def _has_bare_domain(value):
+    for candidate in _iter_bare_domain_candidates(value):
+        host = candidate.rsplit(":", 1)[0]
+        has_numeric_port = host != candidate
+        host = host.translate(_ANSWER_IDNA_DOT_TRANSLATION)
+        if has_numeric_port and _ANSWER_NUMERIC_HOST_RE.fullmatch(host):
             return True
+        if "." not in host and host.casefold() != "localhost":
+            continue
+        if _ascii_dns_host(host):
+            return True
+    return False
+
+
+def _has_bracketed_ip_host(value):
+    for match in _ANSWER_BRACKETED_IP_RE.finditer(value):
+        try:
+            ipaddress.ip_address(match.group(1))
+        except ValueError:
+            continue
+        return True
     return False
 
 
@@ -3841,16 +3438,17 @@ def _has_uncontrolled_answer_reference(answer):
     if variants is None:
         return True
     for variant in variants:
-        if _has_unsafe_angle_syntax(variant):
+        if any(delimiter in variant for delimiter in "<>/\\"):
+            return True
+        if _ANSWER_SCHEME_RE.search(variant):
+            return True
+        if _has_bare_domain(variant) or _has_bracketed_ip_host(variant):
             return True
         if (
-            _ANSWER_SCHEME_URL_RE.search(variant)
-            or _ANSWER_OPAQUE_URL_RE.search(variant)
+            _ANSWER_MARKDOWN_LINK_RE.search(variant)
+            or _ANSWER_MARKDOWN_REFERENCE_RE.search(variant)
+            or _ANSWER_MARKDOWN_DEFINITION_RE.search(variant)
         ):
-            return True
-        if _has_network_path_url(variant) or _has_bare_url_token(variant):
-            return True
-        if re.search(r"!?\[[^\]]+\]\([^\)]+\)", variant):
             return True
     return False
 
