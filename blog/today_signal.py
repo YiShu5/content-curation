@@ -3305,6 +3305,53 @@ def _top_news(news, n):
                                        -(x.get("score") or 0)))[:n]
 
 
+_ANSWER_HTML_RE = re.compile(
+    r"<\s*(?:/?\s*[A-Za-z][^>]*|[!?][^>]*)>", re.IGNORECASE
+)
+_ANSWER_SCHEME_URL_RE = re.compile(
+    r"(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]{1,31}://", re.IGNORECASE
+)
+_ANSWER_OPAQUE_URL_RE = re.compile(
+    r"(?<![\w.+-])(?:javascript|data|mailto|tel|file|blob|about):",
+    re.IGNORECASE,
+)
+_ANSWER_BARE_DOMAIN_RE = re.compile(
+    r"(?<![\w@-])(?:www\.)?"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"[A-Za-z]{2,63}(?::\d{1,5})?(?:[/#?][^\s]*)?",
+    re.IGNORECASE,
+)
+_ANSWER_ROOT_PATH_RE = re.compile(
+    r"(?<![\w/])/(?![/\s])(?:[A-Za-z0-9._~!$&'()*+,;=:@%-]+/?)+"
+)
+
+
+def validated_answer_text(answer, allowed_citation_ids):
+    """Keep prose only when every rendered reference is server-controlled."""
+    answer = str(answer or "").strip()
+    if not answer or any(pattern.search(answer) for pattern in (
+        _ANSWER_HTML_RE,
+        _ANSWER_SCHEME_URL_RE,
+        _ANSWER_OPAQUE_URL_RE,
+        _ANSWER_BARE_DOMAIN_RE,
+        _ANSWER_ROOT_PATH_RE,
+    )) or re.search(r"!?\[[^\]]+\]\([^\)]+\)", answer):
+        return ""
+    allowed = {
+        str(citation_id)
+        for citation_id in (allowed_citation_ids or [])
+        if str(citation_id).isdigit()
+    }
+    cleaned = re.sub(
+        r"\[(\d+)\]",
+        lambda match: match.group(0) if match.group(1) in allowed else "",
+        answer,
+    ).strip()
+    if not any(citation_id in allowed for citation_id in re.findall(r"\[(\d+)\]", cleaned)):
+        return ""
+    return cleaned
+
+
 def answer_query_bundle(query, lib_results, days=7):
     """Return an answer whose citations are entirely controlled by retrieval."""
     empty = {"answer": "", "citation_ids": [], "citations": {}}
@@ -3357,23 +3404,15 @@ def answer_query_bundle(query, lib_results, days=7):
     nl = "\n".join(news_lines) or "（无）"
     data = _chat_json(_ANSWER_PROMPT.format(query=query, lib=lib, news=nl), temperature=0.3)
     answer = str(data.get("answer") or "").strip() if isinstance(data, dict) else ""
-    # Citation metadata never comes from model text. Model-authored links make
-    # the synthesis unusable; ordinary search results remain available.
-    if (
-        not answer
-        or re.search(r"https?://", answer, flags=re.IGNORECASE)
-        or re.search(r"\[[^\]]+\]\([^\)]+\)", answer)
-    ):
+    # Citation metadata never comes from model text. Model-authored references
+    # make the synthesis unusable; ordinary search results remain available.
+    answer = validated_answer_text(answer, citation_catalog)
+    if not answer:
         return empty
     citation_ids = []
     for citation_id in re.findall(r"\[(\d+)\]", answer):
         if citation_id in citation_catalog and citation_id not in citation_ids:
             citation_ids.append(citation_id)
-    answer = re.sub(
-        r"\[(\d+)\]",
-        lambda match: match.group(0) if match.group(1) in citation_catalog else "",
-        answer,
-    ).strip()
     if not citation_ids:
         return empty
     return {

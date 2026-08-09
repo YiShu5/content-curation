@@ -31,7 +31,7 @@
 {% if answer %}
 <section class="search-answer" aria-labelledby="answerTitle">
     <div class="sa-head" id="answerTitle">AI 基于检索材料整理 <span class="sa-sub">回答中的编号对应下方来源，请自行核对具体判断</span></div>
-    <div class="sa-body">{{ answer | answer_markdown }}</div>
+    <div class="sa-body">{{ answer | answer_markdown(answer_citations) }}</div>
     <ol class="answer-sources" aria-label="回答依据">
         {% for citation_id in answer_citation_ids %}
         {% set source = answer_citations.get(citation_id) %}
