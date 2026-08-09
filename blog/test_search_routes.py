@@ -211,6 +211,15 @@ def test_bare_ascii_and_idna_domains_fail_closed_without_slashes():
         assert today_signal.validated_answer_text(answer, ["1"]) == ""
 
 
+def test_scoped_ipv6_hosts_fail_closed_raw_and_percent_encoded():
+    for answer in (
+        "地址 [::1%eth0]:80 [1]",
+        "地址 [::1%25eth0]:80 [1]",
+        "地址 [fe80::1%25en0] [1]",
+    ):
+        assert today_signal.validated_answer_text(answer, ["1"]) == ""
+
+
 def test_normal_prose_version_markdown_and_citations_remain_allowed():
     answers = (
         "Seedance 2.5 已发布。[1]",
@@ -241,11 +250,16 @@ def test_markdown_links_remain_fail_closed_without_literal_slashes():
 
 def test_long_dotted_nonmatch_is_linear_bounded_and_overlong_answer_fails_closed():
     dotted_nonmatch = ("a." * 100) + "1"
+    bracket_nonmatch = ("[" * 11_990) + "[1]"
     bounded = _generated_bundle(f"{dotted_nonmatch} 是版本标识。[1]")
     overlong = _generated_bundle(("正常判断。" + "a" * 20000) + "[1]")
 
     assert bounded["answer"] == f"{dotted_nonmatch} 是版本标识。[1]"
     assert bounded["citation_ids"] == ["1"]
+    assert today_signal.validated_answer_text(
+        bracket_nonmatch,
+        ["1"],
+    ) == bracket_nonmatch
     assert overlong == {"answer": "", "citation_ids": [], "citations": {}}
 
 

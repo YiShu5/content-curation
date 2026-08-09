@@ -3313,7 +3313,6 @@ _ANSWER_NUMERIC_HOST_RE = re.compile(
     r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)"
     r"(?:\.(?:0[xX][0-9A-Fa-f]+|[0-9]+)){0,3}\Z"
 )
-_ANSWER_BRACKETED_IP_RE = re.compile(r"\[([0-9A-Fa-f:.]+)\](?::[0-9]+)?")
 _ANSWER_MARKDOWN_DEFINITION_RE = re.compile(r"(?m)^[ \t]{0,3}\[[^\]\n]+\]:")
 _ANSWER_IDNA_DOT_TRANSLATION = str.maketrans({"．": ".", "｡": "."})
 _ANSWER_TIME_BOUNDARIES = frozenset("，。！？；：、")
@@ -3444,12 +3443,18 @@ def _has_bare_domain(value):
 
 
 def _has_bracketed_ip_host(value):
-    for match in _ANSWER_BRACKETED_IP_RE.finditer(value):
-        try:
-            ipaddress.ip_address(match.group(1))
-        except ValueError:
-            continue
-        return True
+    inside_brackets = False
+    saw_colon = False
+    for char in value:
+        if char == "[":
+            inside_brackets = True
+            saw_colon = False
+        elif char == "]" and inside_brackets:
+            if saw_colon:
+                return True
+            inside_brackets = False
+        elif char == ":" and inside_brackets:
+            saw_colon = True
     return False
 
 
