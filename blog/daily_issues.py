@@ -55,6 +55,7 @@ _NOVELTY_TRACKING_QUERY_KEYS = {
 _NOVELTY_ASCII_UNRESERVED = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 )
+_NOVELTY_MAX_NESTED_DECODE_DEPTH = 8
 
 _TOPIC_FIELDS = (
     "topic_id",
@@ -155,6 +156,56 @@ def _normalize_novelty_percent_escapes(segment):
     return "".join(result)
 
 
+def _nested_percent_escape_state(value):
+    """Return whether another escape exists, or None for escape-shaped junk."""
+    value = str(value or "")
+    has_escape = False
+    index = 0
+    while index < len(value):
+        if value[index] != "%":
+            index += 1
+            continue
+        if (
+            index + 2 < len(value)
+            and re.fullmatch(r"[0-9A-Fa-f]{2}", value[index + 1:index + 3])
+        ):
+            has_escape = True
+            index += 3
+            continue
+        # A decoded literal percentage is valid at the end, in prose after a
+        # number/word, or before punctuation/space. At a token boundary, `%2`
+        # and `%GG` still look like malformed encoded data and fail closed.
+        remainder = value[index + 1:]
+        if not remainder or (index > 0 and value[index - 1].isalnum()):
+            index += 1
+            continue
+        if not remainder[0].isalnum():
+            index += 1
+            continue
+        return None
+    return has_escape
+
+
+def _nested_query_text_is_safe(value):
+    current = str(value or "")
+    for depth in range(_NOVELTY_MAX_NESTED_DECODE_DEPTH + 1):
+        state = _nested_percent_escape_state(current)
+        if state is None:
+            return False
+        if not state:
+            return True
+        if depth >= _NOVELTY_MAX_NESTED_DECODE_DEPTH:
+            return False
+        try:
+            decoded = unquote(current, errors="strict")
+        except UnicodeDecodeError:
+            return False
+        if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
+            return False
+        current = decoded
+    return False
+
+
 def _novelty_path_segment_kind(segment):
     """Return dot/dot-dot/normal, or None for an ambiguous unsafe segment."""
     current = str(segment or "")
@@ -164,13 +215,21 @@ def _novelty_path_segment_kind(segment):
         return None
     # Decode only to detect hidden separators, controls, and dot segments. The
     # original segment remains the identity for every other reserved value.
-    for _ in range(len(current) + 1):
-        if _normalize_novelty_percent_escapes(current) is None:
-            return None
+    for depth in range(_NOVELTY_MAX_NESTED_DECODE_DEPTH + 1):
         if current in {".", ".."}:
             return current
-        if not re.search(r"%[0-9A-Fa-f]{2}", current):
+        if depth == 0:
+            if _normalize_novelty_percent_escapes(current) is None:
+                return None
+            has_escape = bool(re.search(r"%[0-9A-Fa-f]{2}", current))
+        else:
+            has_escape = _nested_percent_escape_state(current)
+            if has_escape is None:
+                return None
+        if not has_escape:
             return "normal"
+        if depth >= _NOVELTY_MAX_NESTED_DECODE_DEPTH:
+            return None
         try:
             decoded = unquote(current, errors="strict")
         except UnicodeDecodeError:
@@ -262,6 +321,12 @@ def _canonicalize_novelty_url(value):
     if any(
         any(ord(char) < 32 or ord(char) == 127 for char in key + val)
         for key, val in parsed_query
+    ):
+        return ""
+    if any(
+        not _nested_query_text_is_safe(value)
+        for pair in parsed_query
+        for value in pair
     ):
         return ""
     query = [

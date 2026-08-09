@@ -250,6 +250,28 @@ def test_novelty_url_normalizer_rejects_every_hidden_separator_and_control():
     )
 
 
+def test_encoded_literal_percent_is_valid_in_path_and_can_be_new_evidence():
+    normalized = _canonicalize_novelty_url(
+        "https://official.example/discount-100%25"
+    )
+    assert normalized == "https://official.example/discount-100%25"
+
+    with TemporaryDirectory() as tmp:
+        store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+        publish(store, "2026-08-08", topic(
+            "topic-same",
+            "https://official.example/discount-90%25",
+            source_id="discount-90",
+        ))
+        result = publish(store, "2026-08-09", topic(
+            "topic-same",
+            "https://official.example/discount-100%25",
+            source_id="discount-100",
+        ))
+
+        assert result["issue_date"] == "2026-08-09"
+
+
 def test_ascii_unreserved_percent_encoding_is_the_same_evidence_identity():
     variants = (
         (
@@ -320,6 +342,43 @@ def test_malformed_or_unsafe_queries_fail_closed_for_keys_and_values():
         ) == ""
 
 
+def test_nested_query_escapes_detect_controls_invalid_utf8_and_fake_escapes():
+    unsafe_queries = (
+        "key=%250A",
+        "%250Akey=value",
+        "key=%25FF",
+        "%25FFkey=value",
+        "key=%25GG",
+        "%25GG=value",
+        "key=%25250A",
+    )
+    deeply_nested_control = "%0A"
+    for _ in range(12):
+        deeply_nested_control = deeply_nested_control.replace("%", "%25")
+    unsafe_queries += (f"key={deeply_nested_control}",)
+
+    for query in unsafe_queries:
+        assert _canonicalize_novelty_url(
+            f"https://official.example/releases/current?{query}"
+        ) == ""
+
+
+def test_query_literal_percent_remains_valid_after_one_decode():
+    lone = _canonicalize_novelty_url(
+        "https://official.example/releases/current?ref=%25"
+    )
+    percentage = _canonicalize_novelty_url(
+        "https://official.example/releases/current?ref=100%25"
+    )
+    prose = _canonicalize_novelty_url(
+        "https://official.example/releases/current?ref=%25%20off"
+    )
+
+    assert lone.endswith("?ref=%25")
+    assert percentage.endswith("?ref=100%25")
+    assert prose.endswith("?ref=%25+off")
+
+
 def test_legal_query_semantics_and_reserved_escapes_are_preserved():
     normalized = _canonicalize_novelty_url(
         "https://official.example/releases/current?"
@@ -374,6 +433,56 @@ def test_unsafe_query_cannot_be_forged_as_new_evidence_or_write():
             assert candidate == before
             assert previous_path.read_bytes() == previous_bytes
             assert store.get("2026-08-09") is None
+
+
+def test_nested_unsafe_query_cannot_publish_or_write():
+    unsafe_queries = (
+        "key=%250A",
+        "key=%25FF",
+        "key=%25GG",
+        "%250Akey=value",
+    )
+    for index, query in enumerate(unsafe_queries):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = DailyIssueStore(root, "Asia/Shanghai")
+            publish(store, "2026-08-08", topic(
+                "topic-same",
+                "https://official.example/releases/current",
+                source_id="evidence-real",
+            ))
+            previous_path = root / "2026-08-08.json"
+            previous_bytes = previous_path.read_bytes()
+            candidate = topic(
+                "topic-same",
+                f"https://official.example/releases/current?{query}",
+                canonical_url=f"https://official.example/claimed-nested-{index}",
+                source_id=f"evidence-nested-{index}",
+            )
+            before = deepcopy(candidate)
+
+            assert_rejected(lambda: publish(store, "2026-08-09", candidate))
+
+            assert candidate == before
+            assert previous_path.read_bytes() == previous_bytes
+            assert store.get("2026-08-09") is None
+
+
+def test_literal_percentage_query_can_publish_as_distinct_new_evidence():
+    with TemporaryDirectory() as tmp:
+        store = DailyIssueStore(Path(tmp), "Asia/Shanghai")
+        publish(store, "2026-08-08", topic(
+            "topic-same",
+            "https://official.example/releases/current?ref=90%25",
+            source_id="discount-90",
+        ))
+        result = publish(store, "2026-08-09", topic(
+            "topic-same",
+            "https://official.example/releases/current?ref=100%25",
+            source_id="discount-100",
+        ))
+
+        assert result["issue_date"] == "2026-08-09"
 
 
 def test_normal_distinct_paths_remain_new_evidence():
