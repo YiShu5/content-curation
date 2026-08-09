@@ -173,24 +173,14 @@ def _nested_percent_escape_state(value):
             index += 3
             continue
         # Decoded literal percentages are valid alone, at the end of a word or
-        # number, and in prose such as `% off` / `%off`. Escape-shaped runs of
-        # one or two ASCII alphanumerics fail closed regardless of what comes
-        # before `%`; otherwise `x%25GG` could hide malformed encoded data.
+        # number, or before whitespace/punctuation such as `% off`. If an
+        # ASCII alphanumeric follows, it must have matched the valid `%HH`
+        # branch above; otherwise fail closed regardless of prefix or length.
         remainder = value[index + 1:]
         if not remainder:
             index += 1
             continue
-        if not (remainder[0].isascii() and remainder[0].isalnum()):
-            index += 1
-            continue
-        token_length = 0
-        while (
-            token_length < len(remainder)
-            and remainder[token_length].isascii()
-            and remainder[token_length].isalnum()
-        ):
-            token_length += 1
-        if token_length <= 2:
+        if remainder[0].isascii() and remainder[0].isalnum():
             return None
         index += 1
     return has_escape

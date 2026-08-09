@@ -369,8 +369,16 @@ def test_x_prefixed_nested_malformed_query_escapes_fail_closed():
         "ref=x%252",
         "ref=x%3G",
         "ref=x%2525GG",
+        "ref=x%25GGx",
+        "ref=x%253Gx",
+        "ref=x%2525GGx",
+        "ref=x%25253Gx",
+        "ref=%25off",
+        "ref=%25AI",
+        "ref=%25go",
         "x%25GG=value",
         "x%252=value",
+        "x%25GGx=value",
     )
 
     for query in unsafe_queries:
@@ -389,14 +397,18 @@ def test_query_literal_percent_remains_valid_after_one_decode():
     prose = _canonicalize_novelty_url(
         "https://official.example/releases/current?ref=%25%20off"
     )
-    compact_prose = _canonicalize_novelty_url(
-        "https://official.example/releases/current?ref=%25off"
+    trailing_word = _canonicalize_novelty_url(
+        "https://official.example/releases/current?ref=complete%25"
+    )
+    punctuation = _canonicalize_novelty_url(
+        "https://official.example/releases/current?ref=%25-off"
     )
 
     assert lone.endswith("?ref=%25")
     assert percentage.endswith("?ref=100%25")
     assert prose.endswith("?ref=%25%20off")
-    assert compact_prose.endswith("?ref=%25off")
+    assert trailing_word.endswith("?ref=complete%25")
+    assert punctuation.endswith("?ref=%25-off")
 
 
 def test_raw_query_identity_preserves_reserved_spelling_and_pair_structure():
@@ -528,7 +540,15 @@ def test_x_prefixed_nested_malformed_query_cannot_publish_or_write():
         "ref=x%25GG",
         "ref=x%252",
         "ref=x%2525GG",
+        "ref=x%25GGx",
+        "ref=x%253Gx",
+        "ref=x%2525GGx",
+        "ref=x%25253Gx",
+        "ref=%25off",
+        "ref=%25AI",
+        "ref=%25go",
         "x%25GG=value",
+        "x%25GGx=value",
     )
     for index, query in enumerate(unsafe_queries):
         with TemporaryDirectory() as tmp:
